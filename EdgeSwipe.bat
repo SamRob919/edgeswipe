@@ -750,7 +750,7 @@ static class Installer
 // Colours, fonts and shapes shared by every window.
 static class Ui
 {
-    public static Color Back, Card, Border, Hover, Text, Muted, Track, Accent, OnAccent;
+    public static Color Back, Card, Border, Hover, Text, Muted, Track, Accent, Solid, OnAccent;   // Accent: text and highlights. Solid: anything filled in (team app's --accent-fill).
     public static float Scale = 1;
 
     // TQ Marketing colours, matching the team app. Always dark.
@@ -764,6 +764,7 @@ static class Ui
         Muted = Color.FromArgb(0x93, 0xA8, 0xA7);
         Track = Color.FromArgb(0x3A, 0x4E, 0x50);
         Accent = Color.FromArgb(0x2D, 0xD4, 0xBF);
+        Solid = Color.FromArgb(0x14, 0xB8, 0xA6);
         OnAccent = Color.FromArgb(0x03, 0x24, 0x21);
     }
 
@@ -831,50 +832,54 @@ static class Ui
         TextRenderer.DrawText(g, s, f, r, c, align | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
     }
 
-    // App icon: an S drawn as one finger swipe, with the fingertip at the end. Same family as TQ Flyouts.
+    // App icon: an S in the TQ logo's style (metallic teal double line on a dark green glow). Same family as TQ Flyouts' F.
     public static void Logo(Graphics g, float x, float y, float n)
     {
         GraphicsState st = g.Save();
         Smooth(g);
         g.TranslateTransform(x, y);
         g.ScaleTransform(n / 100f, n / 100f);
-        using (GraphicsPath p = Round(0, 0, 100, 100, 24))
-        using (LinearGradientBrush b = new LinearGradientBrush(new RectangleF(0, -1, 100, 102), Color.FromArgb(0x2F, 0x6F, 0x69), Color.FromArgb(0x16, 0x30, 0x2F), 90f)) g.FillPath(b, p);
-        using (GraphicsPath p = Round(1.6f, 1.6f, 96.8f, 96.8f, 22.6f))
-        using (GraphicsPath glow = new GraphicsPath())
+        float px = 100f / n;   // one screen pixel, in icon units
+        using (GraphicsPath tile = Round(0, 0, 100, 100, 22))
         {
-            using (SolidBrush b = new SolidBrush(Color.FromArgb(0x0A, 0x0E, 0x0F))) g.FillPath(b, p);
-            glow.AddEllipse(78 - 105, 12 - 105, 210, 210);
-            using (PathGradientBrush b = new PathGradientBrush(glow))
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(0x06, 0x09, 0x08))) g.FillPath(b, tile);
+            using (GraphicsPath glow = new GraphicsPath())
+            {
+                glow.AddEllipse(50 - 60, 50 - 60, 120, 120);
+                using (PathGradientBrush b = new PathGradientBrush(glow))
+                {
+                    ColorBlend k = new ColorBlend();
+                    k.Positions = new float[] { 0, 0.6f, 1 };   // from the outside in
+                    k.Colors = new Color[] { Color.FromArgb(0x06, 0x09, 0x08), Color.FromArgb(0x07, 0x1A, 0x14), Color.FromArgb(0x09, 0x34, 0x26) };
+                    b.InterpolationColors = k;
+                    Region keep = g.Clip; g.SetClip(tile, CombineMode.Intersect);
+                    g.FillPath(b, glow);
+                    g.Clip = keep; keep.Dispose();
+                }
+            }
+            using (Pen edge = new Pen(Color.FromArgb(0x59, 0x7F, 0xB5, 0xAF), Math.Max(px, 1.2f))) g.DrawPath(edge, tile);
+        }
+        using (GraphicsPath p = new GraphicsPath())
+        {
+            p.AddBeziers(new PointF[] { new PointF(69, 33), new PointF(65, 25), new PointF(58, 22), new PointF(50, 22),
+                new PointF(38, 22), new PointF(31, 28), new PointF(31, 36), new PointF(31, 46), new PointF(41, 48), new PointF(50, 50),
+                new PointF(60, 52), new PointF(69, 55), new PointF(69, 64), new PointF(69, 73), new PointF(62, 78), new PointF(50, 78),
+                new PointF(41, 78), new PointF(34, 75), new PointF(30, 67) });
+            float w = n >= 48 ? 14 : 17;
+            using (Pen dark = new Pen(Color.FromArgb(0x8C, 0, 0, 0), w + 1.6f)) { dark.LineJoin = LineJoin.Miter; g.DrawPath(dark, p); }
+            using (LinearGradientBrush b = new LinearGradientBrush(new PointF(20, 15), new PointF(80, 90), Color.White, Color.White))
+            using (Pen metal = new Pen(b, w))
             {
                 ColorBlend k = new ColorBlend();
-                k.Positions = new float[] { 0, 0.45f, 1 };   // from the outside in
-                k.Colors = new Color[] { Color.FromArgb(0x0A, 0x0E, 0x0F), Color.FromArgb(0x0C, 0x24, 0x22), Color.FromArgb(0x0F, 0x5F, 0x59) };
+                k.Positions = new float[] { 0, 0.22f, 0.45f, 0.62f, 0.82f, 1 };
+                k.Colors = new Color[] { Color.FromArgb(0xD6, 0xF2, 0xEE), Color.FromArgb(0x8C, 0xC3, 0xBD), Color.FromArgb(0x4C, 0x7C, 0x77),
+                    Color.FromArgb(0xA9, 0xD8, 0xD2), Color.FromArgb(0x5F, 0x93, 0x8D), Color.FromArgb(0x35, 0x60, 0x5B) };
                 b.InterpolationColors = k;
-                g.FillPath(b, p);
+                metal.LineJoin = LineJoin.Miter;
+                g.DrawPath(metal, p);
             }
+            if (n >= 48) using (Pen groove = new Pen(Color.FromArgb(0x07, 0x22, 0x1A), 3.2f)) g.DrawPath(groove, p);   // the double line
         }
-        g.TranslateTransform(5.5f, 5.5f);   // same visual size as the TQ Flyouts mark
-        g.ScaleTransform(0.89f, 0.89f);
-        float w = n <= 24 ? 19.5f : 17.5f;
-        using (GraphicsPath p = new GraphicsPath())
-        using (LinearGradientBrush b = new LinearGradientBrush(new PointF(24, 14), new PointF(76, 88), Color.FromArgb(0x5E, 0xEA, 0xD4), Color.FromArgb(0x0F, 0x8F, 0x84)))
-        using (Pen pen = new Pen(b, w))
-        {
-            ColorBlend k = new ColorBlend();
-            k.Positions = new float[] { 0, 0.5f, 1 };
-            k.Colors = new Color[] { Color.FromArgb(0x5E, 0xEA, 0xD4), Color.FromArgb(0x2D, 0xD4, 0xBF), Color.FromArgb(0x0F, 0x8F, 0x84) };
-            b.InterpolationColors = k;
-            p.AddBeziers(new PointF[] { new PointF(70, 32), new PointF(66, 24.5f), new PointF(59, 21.5f), new PointF(50, 21.5f),
-                new PointF(38, 21.5f), new PointF(30, 27), new PointF(30, 36), new PointF(30, 46), new PointF(40, 48), new PointF(50, 50),
-                new PointF(60, 52), new PointF(70, 54), new PointF(70, 64), new PointF(70, 73), new PointF(62, 78.5f), new PointF(50, 78.5f),
-                new PointF(41, 78.5f), new PointF(34, 75.5f), new PointF(30, 68) });
-            pen.StartCap = pen.EndCap = LineCap.Round;
-            pen.LineJoin = LineJoin.Round;
-            g.DrawPath(pen, p);
-        }
-        float r = n <= 24 ? 6f : 5.5f;
-        g.FillEllipse(Brushes.White, 70 - r, 32 - r, 2 * r, 2 * r);
         g.Restore(st);
     }
     public static Bitmap LogoBitmap(int n)
@@ -1324,9 +1329,9 @@ class Toggle : CheckBox
         float w = Ui.S(40), h = Ui.S(20), x = Width - w - Ui.S(12), y = (Height - h) / 2, t = knob.Value;
         Row.Draw(g, this, icon, hover, (int)x);
         Color back = hover ? Ui.Hover : Ui.Card;
-        Ui.Fill(g, Ui.Mix(Ui.Track, Ui.Accent, t), x, y, w, h, h / 2);
+        Ui.Fill(g, Ui.Mix(Ui.Track, Ui.Solid, t), x, y, w, h, h / 2);
         float b = Ui.Scale * 1.2f;
-        if (t < 1) Ui.Fill(g, Ui.Mix(back, Ui.Accent, t), x + b, y + b, w - 2 * b, h - 2 * b, h / 2);
+        if (t < 1) Ui.Fill(g, Ui.Mix(back, Ui.Solid, t), x + b, y + b, w - 2 * b, h - 2 * b, h / 2);
         float d = Ui.S(hover ? 14 : 12), cx = x + h / 2 + (w - h) * t;
         using (SolidBrush k = new SolidBrush(Ui.Mix(Ui.Muted, Ui.OnAccent, t))) g.FillEllipse(k, cx - d / 2, y + h / 2 - d / 2, d, d);
         if (Focused && ShowFocusCues) Row.Focus(g, this);
@@ -1483,11 +1488,11 @@ class Slider : Control
         Row.Draw(g, this, icon, false, Start);
         float t = Ui.S(4), y = Height / 2f, k = Knob, x = Start + (float)(value - min) / (max - min) * (Span - k);
         Ui.Fill(g, Ui.Track, Start, y - t / 2, Span, t, t / 2);
-        Ui.Fill(g, Ui.Accent, Start, y - t / 2, x - Start + k / 2, t, t / 2);
+        Ui.Fill(g, Ui.Solid, Start, y - t / 2, x - Start + k / 2, t, t / 2);
         float d = k * (0.5f + 0.12f * grow.Value);
         Ui.Fill(g, Ui.Border, x, y - k / 2, k, k, k / 2);
         Ui.Fill(g, Ui.Hover, x + 1, y - k / 2 + 1, k - 2, k - 2, k / 2);
-        Ui.Fill(g, Ui.Accent, x + k / 2 - d / 2, y - d / 2, d, d, d / 2);
+        Ui.Fill(g, Ui.Solid, x + k / 2 - d / 2, y - d / 2, d, d, d / 2);
         Ui.Write(g, value + unit, Row.Label, Ui.Muted, new Rectangle(Width - Ui.S(56), 0, Ui.S(42), Height), TextFormatFlags.Right);
         if (Focused && keys) Row.Focus(g, this);
     }
@@ -1550,7 +1555,7 @@ class PadView : Control
     void Zone(Graphics g, string icon, bool used, bool lit, float x, float y, float w, float h)
     {
         used &= On && Found;
-        Color fill = !used ? Ui.Hover : lit ? Ui.Accent : Ui.Mix(Ui.Card, Ui.Accent, 0.24f);
+        Color fill = !used ? Ui.Hover : lit ? Ui.Solid : Ui.Mix(Ui.Card, Ui.Accent, 0.24f);
         Color ink = !used ? Ui.Mix(Ui.Card, Ui.Muted, 0.5f) : lit ? Ui.OnAccent : Ui.Accent;
         Ui.Fill(g, fill, x, y, w, h, Ui.S(8));
         Icons.Draw(g, icon, ink, x + w / 2, y + h / 2, Ui.S(18));
@@ -1686,7 +1691,7 @@ class Pill : Button
         Graphics g = e.Graphics;
         g.Clear(Ui.Back);
         Ui.Smooth(g);
-        Color c = main ? Ui.Accent : Ui.Hover;
+        Color c = main ? Ui.Solid : Ui.Hover;
         Ui.Fill(g, hover ? Ui.Mix(c, Color.White, 0.12f) : c, 0, 0, Width, Height, Ui.S(10));
         Ui.Write(g, Text, Font, main ? Ui.OnAccent : Ui.Text, ClientRectangle, TextFormatFlags.HorizontalCenter);
         if (Focused && ShowFocusCues) using (GraphicsPath p = Ui.Round(Ui.S(3), Ui.S(3), Width - Ui.S(6), Height - Ui.S(6), Ui.S(7))) using (Pen n = new Pen(main ? Ui.OnAccent : Ui.Text, Ui.Scale)) g.DrawPath(n, p);
@@ -1825,7 +1830,7 @@ static class Updates
 
 static class About
 {
-    public const string Version = "4.3.1", Website = "https://tq-marketing.co.uk";
+    public const string Version = "4.4.0", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "EdgeSwipe\r\n(c) 2026 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
@@ -2434,7 +2439,7 @@ class BarForm : Form
         if (Message != null) { Ui.Write(g, Message, font, Ui.Text, new Rectangle(Ui.S(48), 0, Width - Ui.S(56), Height), TextFormatFlags.Left); return; }
         float x = Ui.S(48), w = Ui.S(104), t = Ui.S(4), y = (Height - t) / 2f;
         Ui.Fill(g, Ui.Track, x, y, w, t, t / 2);
-        Ui.Fill(g, Ui.Accent, x, y, w * level.Value / 100f, t, t / 2);
+        Ui.Fill(g, Ui.Solid, x, y, w * level.Value / 100f, t, t / 2);
         Ui.Write(g, target.ToString(), font, Ui.Text, new Rectangle(Ui.S(154), 0, Ui.S(32), Height), TextFormatFlags.Right);
     }
 }
