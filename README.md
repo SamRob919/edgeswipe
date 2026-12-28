@@ -13,6 +13,6 @@ It needs Windows 10 or 11 and a precision touchpad.
 - **Left edge:** brightness
 - **Right edge:** volume
 - **Top edge:** skip songs, scrub video, switch tabs or switch desktops, set for each app
-- **Hold a top corner:** screenshot, play or pause, mute the microphone, lock, or open an app or website
+- **Hold a top corner:** screenshot, play or pause, mute the microphone, lock, open an app or website, or turn on Meeting mode in TQ Flyouts
 
 All the code is in `EdgeSwipe.bat`, which is both the installer and the program. Third-party licences are listed in the app under About.
