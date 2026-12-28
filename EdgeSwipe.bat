@@ -54,7 +54,7 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("TQ Marketing")]
 [assembly: AssemblyCopyright("(c) 2026 TQ Marketing")]
 [assembly: AssemblyDescription("Touchpad edge gestures for brightness and volume")]
-[assembly: AssemblyVersion("4.3.0.0")]
+[assembly: AssemblyVersion("4.3.1.0")]
 
 // Gesture logic only. Positions are fractions of the touchpad, 0..1 (y grows downwards).
 public class Gesture
@@ -279,9 +279,9 @@ class Pad
         return n;
     }
 
+    readonly ushort[] u = new ushort[16];
     bool Tip(Finger f, IntPtr report, uint len)
     {
-        ushort[] u = new ushort[16];
         uint n = 16;
         if (Native.HidP_GetUsages(0, 0x0D, f.Link, u, ref n, Pre, report, len) != OK) return false;
         for (int i = 0; i < n; i++) if (u[i] == 0x42) return true;
@@ -351,6 +351,10 @@ class Brightness
     }
     public void Change(int percent) { Interlocked.Add(ref pending, percent); wake.Set(); }
 
+    // Asking Windows for the screen is the slow part, so it is remembered between steps.
+    ManagementObject screen;
+    int level = -1, readAt;
+
     void Run()
     {
         while (true)
@@ -358,19 +362,48 @@ class Brightness
             wake.WaitOne();
             int delta = Interlocked.Exchange(ref pending, 0);
             if (delta == 0) continue;
-            try
-            {
-                int now = -1;
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\wmi", "SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
-                    foreach (ManagementObject o in s.Get()) { now = Convert.ToInt32(o["CurrentBrightness"]); break; }
-                if (now < 0) continue;
-                int next = Math.Max(0, Math.Min(100, now + delta));
-                using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\wmi", "SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE"))
-                    foreach (ManagementObject o in s.Get()) { o.InvokeMethod("WmiSetBrightness", new object[] { (uint)0, (byte)next }); break; }
-                if (Changed != null) Changed(next);
-            }
-            catch (Exception) { }   // e.g. lid closed, external screen only
+            if (!Step(delta)) Step(delta);   // the screen may have changed since last time, so look again once
         }
+    }
+
+    bool Step(int delta)
+    {
+        bool remembered = screen != null;
+        try
+        {
+            // The brightness keys or Windows may have changed it since the last swipe
+            if (level < 0 || unchecked(Environment.TickCount - readAt) > 1000) level = Read();
+            if (level < 0) return true;   // no built-in screen in use
+            if (screen == null) screen = First("SELECT * FROM WmiMonitorBrightnessMethods WHERE Active=TRUE");
+            if (screen == null) return true;
+            int next = Math.Max(0, Math.Min(100, level + delta));
+            if (next != level) screen.InvokeMethod("WmiSetBrightness", new object[] { (uint)0, (byte)next });
+            level = next;
+            readAt = Environment.TickCount;
+            if (Changed != null) Changed(next);
+            return true;
+        }
+        catch (Exception)   // e.g. lid closed, external screen only
+        {
+            if (screen != null) screen.Dispose();
+            screen = null;
+            level = -1;
+            return !remembered;
+        }
+    }
+
+    static int Read()
+    {
+        using (ManagementObject o = First("SELECT CurrentBrightness FROM WmiMonitorBrightness WHERE Active=TRUE"))
+            return o == null ? -1 : Convert.ToInt32(o["CurrentBrightness"]);
+    }
+
+    static ManagementObject First(string query)
+    {
+        using (ManagementObjectSearcher s = new ManagementObjectSearcher("root\\wmi", query))
+        using (ManagementObjectCollection all = s.Get())
+            foreach (ManagementObject o in all) return o;
+        return null;
     }
 }
 
@@ -1792,7 +1825,7 @@ static class Updates
 
 static class About
 {
-    public const string Version = "4.3.0", Website = "https://tq-marketing.co.uk";
+    public const string Version = "4.3.1", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "EdgeSwipe\r\n(c) 2026 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
@@ -2661,21 +2694,27 @@ if (action == 1) Combo(0x5B, 0x10, 0x53);   // Win+Shift+S
         uint header = (uint)(8 + 2 * IntPtr.Size), size = 0;
         Native.GetRawInputData(h, 0x10000003, IntPtr.Zero, ref size, header);
         if (size == 0) return;
-        IntPtr buf = Marshal.AllocHGlobal((int)size);
-        try
+        if (size > bufferSize)
         {
-            if (Native.GetRawInputData(h, 0x10000003, buf, ref size, header) == uint.MaxValue) return;
-            if (Marshal.ReadInt32(buf) == 1) KeyInput(buf, (int)header);
-            if (Marshal.ReadInt32(buf) != 2) return;
-            IntPtr dev = Marshal.ReadIntPtr(buf, 8);
-            Pad pad;
-            if (!pads.TryGetValue(dev, out pad)) { pad = Pad.Load(dev); pads[dev] = pad; }
-            if (pad == null) return;
-            watchdog.Stop(); watchdog.Start();
-            int len = Marshal.ReadInt32(buf, (int)header), count = Marshal.ReadInt32(buf, (int)header + 4);
-            for (int i = 0; i < count; i++)
-                pad.Read(new IntPtr(buf.ToInt64() + header + 8 + i * len), (uint)len, gesture);
+            Marshal.FreeHGlobal(buffer);
+            buffer = IntPtr.Zero; bufferSize = 0;
+            buffer = Marshal.AllocHGlobal((int)size);
+            bufferSize = size;
         }
-        finally { Marshal.FreeHGlobal(buf); }
+        IntPtr buf = buffer;
+        if (Native.GetRawInputData(h, 0x10000003, buf, ref size, header) == uint.MaxValue) return;
+        if (Marshal.ReadInt32(buf) == 1) KeyInput(buf, (int)header);
+        if (Marshal.ReadInt32(buf) != 2) return;
+        IntPtr dev = Marshal.ReadIntPtr(buf, 8);
+        Pad pad;
+        if (!pads.TryGetValue(dev, out pad)) { pad = Pad.Load(dev); pads[dev] = pad; }
+        if (pad == null) return;
+        watchdog.Stop(); watchdog.Start();
+        int len = Marshal.ReadInt32(buf, (int)header), count = Marshal.ReadInt32(buf, (int)header + 4);
+        for (int i = 0; i < count; i++)
+            pad.Read(new IntPtr(buf.ToInt64() + header + 8 + i * len), (uint)len, gesture);
     }
+    // Kept between reports: the touchpad sends over a hundred a second
+    IntPtr buffer = IntPtr.Zero;
+    uint bufferSize;
 }
