@@ -54,7 +54,7 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("TQ Marketing")]
 [assembly: AssemblyCopyright("(c) 2026 TQ Marketing")]
 [assembly: AssemblyDescription("Touchpad edge gestures for brightness and volume")]
-[assembly: AssemblyVersion("4.2.2.0")]
+[assembly: AssemblyVersion("4.3.0.0")]
 
 // Gesture logic only. Positions are fractions of the touchpad, 0..1 (y grows downwards).
 public class Gesture
@@ -178,6 +178,12 @@ static class Native
     public static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode, EntryPoint = "QueryFullProcessImageNameW")]
     public static extern bool QueryFullProcessImageName(IntPtr h, int flags, StringBuilder s, ref int size);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern int RegisterWindowMessage(string s);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr FindWindowEx(IntPtr parent, IntPtr after, string cls, string title);
+    [DllImport("user32.dll", CharSet = CharSet.Unicode)]
+    public static extern IntPtr SendMessageTimeout(IntPtr h, int m, IntPtr w, IntPtr l, uint flags, uint ms, out IntPtr result);
     [DllImport("user32.dll")]
     public static extern bool LockWorkStation();
     [DllImport("user32.dll")]
@@ -313,6 +319,21 @@ class Pad
             down = false;
             Logic.Lift();
         }
+    }
+}
+
+// TQ Flyouts, when it is running: shares its brightness pop-up and Meeting mode.
+static class Flyouts
+{
+    // Must match EdgeSwipeLink in TQ Flyouts
+    public const int ShowBrightness = 1, ToggleMeeting = 2;
+    static readonly int message = Native.RegisterWindowMessage("TQFlyouts.Link");
+    // -1 if TQ Flyouts isn't there or doesn't answer
+    public static int Ask(int what)
+    {
+        IntPtr h = Native.FindWindowEx(new IntPtr(-3), IntPtr.Zero, null, "TQ Flyouts link"), answer;
+        if (h == IntPtr.Zero) return -1;
+        return Native.SendMessageTimeout(h, message, new IntPtr(what), IntPtr.Zero, 2, 300, out answer) == IntPtr.Zero ? -1 : answer.ToInt32();
     }
 }
 
@@ -551,9 +572,9 @@ static class Settings
     public static int EdgeWidth = 8, Sensitivity = 5;
     public static bool Swap, ShowBar = true;
     public static readonly string[] TopNames = { "Off", "Skip songs", "Scrub video", "Switch tabs", "Switch desktops" };
-    public static readonly string[] CornerNames = { "Off", "Screenshot", "Play or pause", "Mute microphone", "Lock laptop", "Open an app or website" };
+    public static readonly string[] CornerNames = { "Off", "Screenshot", "Play or pause", "Mute microphone", "Lock laptop", "Open an app or website", "Meeting mode" };
     public static readonly string[] TopIcons = { Icons.Off, Icons.Next, Icons.Scrub, Icons.Tabs, Icons.Desktops };
-    public static readonly string[] CornerIcons = { Icons.Off, Icons.Screenshot, Icons.Play, Icons.MicOff, Icons.Lock, Icons.Open };
+    public static readonly string[] CornerIcons = { Icons.Off, Icons.Screenshot, Icons.Play, Icons.MicOff, Icons.Lock, Icons.Open, Icons.Meeting };
     public static bool Typing = true;
     public static Target LeftOpen, RightOpen;
     public static readonly List<AppRule> Apps = new List<AppRule> { new AppRule(AppRule.YouTube, "YouTube", 2) };
@@ -578,8 +599,8 @@ static class Settings
             WindowW = Read(k, "AppW", 820, 400, 4000);
             WindowH = Read(k, "AppH", 620, 420, 4000);
             Top = Read(k, "Top", 1, 0, 4);
-            LeftCorner = Read(k, "LeftCorner", 1, 0, 5);
-            RightCorner = Read(k, "RightCorner", 2, 0, 5);
+            LeftCorner = Read(k, "LeftCorner", 1, 0, 6);
+            RightCorner = Read(k, "RightCorner", 2, 0, 6);
             Typing = Read(k, "Typing", 1, 0, 1) == 1;
             LeftOpen = Target.Parse(k.GetValue("LeftOpen") as string);
             RightOpen = Target.Parse(k.GetValue("RightOpen") as string);
@@ -1007,6 +1028,7 @@ static class Icons
     public const string Folder = "M4.5 3A2.5 2.5 0 0 0 2 5.5v9A2.5 2.5 0 0 0 4.5 17h11a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 15.5 5H9.7L8.23 3.51A1.8 1.8 0 0 0 6.98 3zM3 5.5C3 4.67 3.67 4 4.5 4h2.48q.32 0 .53.22L8.8 5.5 7.44 6.85a.5.5 0 0 1-.35.15H3zM3 8h4.09c.4 0 .78-.16 1.06-.44L9.7 6h5.79c.83 0 1.5.67 1.5 1.5v7c0 .83-.67 1.5-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z";
     public const string File = "M6 2a2 2 0 0 0-2 2v12c0 1.1.9 2 2 2h8a2 2 0 0 0 2-2V7.41c0-.4-.16-.78-.44-1.06l-3.91-3.91A1.5 1.5 0 0 0 10.59 2zM5 4a1 1 0 0 1 1-1h4v3.5c0 .83.67 1.5 1.5 1.5H15v8a1 1 0 0 1-1 1H6a1 1 0 0 1-1-1zm9.8 3h-3.3a.5.5 0 0 1-.5-.5V3.2z";
     public const string Globe = "M10 18a8 8 0 1 0 0-16 8 8 0 0 0 0 16m0-15c.66 0 1.4.59 2.02 1.9q.33.71.56 1.6H7.42q.23-.89.56-1.6C8.59 3.6 9.34 3 10 3M7.07 4.49q-.4.9-.68 2.01H3.94A7 7 0 0 1 7.7 3.38q-.36.5-.64 1.1M6.2 7.5a16 16 0 0 0 0 5H3.46a7 7 0 0 1 0-5zm.2 6q.26 1.12.68 2.01.28.61.64 1.1a7 7 0 0 1-3.77-3.11zm1.03 0h5.16a9 9 0 0 1-.56 1.6C11.41 16.4 10.66 17 10 17s-1.4-.59-2.02-1.9q-.33-.71-.56-1.6m5.37-1H7.21a15 15 0 0 1 0-5h5.58a15 15 0 0 1 0 5m.82 1h2.45a7 7 0 0 1-3.77 3.12q.36-.5.64-1.1.4-.9.68-2.02m2.93-1h-2.73a16 16 0 0 0 0-5h2.73a7 7 0 0 1 0 5m-4.25-9.12a7 7 0 0 1 3.77 3.12h-2.45a11 11 0 0 0-.68-2.01q-.28-.61-.64-1.1";
+    public const string Meeting = "M4.5 4A2.5 2.5 0 0 0 2 6.5v7A2.5 2.5 0 0 0 4.5 16h6a2.5 2.5 0 0 0 2.5-2.5v-7A2.5 2.5 0 0 0 10.5 4h-6ZM4.5 5h6c.83 0 1.5.67 1.5 1.5v7c0 .83-.67 1.5-1.5 1.5h-6A1.5 1.5 0 0 1 3 13.5v-7C3 5.67 3.67 5 4.5 5ZM14 8.4l3.2-2.2c.33-.23.8 0 .8.41v6.78c0 .41-.47.64-.8.41L14 11.6V8.4Z";
     public const string Video = "M8.77 7.08A.5.5 0 0 0 8 7.5v5.15a.5.5 0 0 0 .78.42l4-2.65a.5.5 0 0 0-.01-.84zM4.5 3A2.5 2.5 0 0 0 2 5.5v9A2.5 2.5 0 0 0 4.5 17h11a2.5 2.5 0 0 0 2.5-2.5v-9A2.5 2.5 0 0 0 15.5 3zM3 5.5C3 4.67 3.67 4 4.5 4h11c.83 0 1.5.67 1.5 1.5v9c0 .83-.67 1.5-1.5 1.5h-11A1.5 1.5 0 0 1 3 14.5z";
     public const string Remove = "M8.5 4h3a1.5 1.5 0 0 0-3 0m-1 0a2.5 2.5 0 0 1 5 0h5a.5.5 0 0 1 0 1h-1.05l-1.2 10.34A3 3 0 0 1 12.27 18H7.73a3 3 0 0 1-2.98-2.66L3.55 5H2.5a.5.5 0 0 1 0-1zM5.74 15.23A2 2 0 0 0 7.73 17h4.54a2 2 0 0 0 1.99-1.77L15.44 5H4.56zM8.5 7.5c.28 0 .5.22.5.5v6a.5.5 0 0 1-1 0V8c0-.28.22-.5.5-.5M12 8a.5.5 0 0 0-1 0v6a.5.5 0 0 0 1 0z";
     public const string Home = "M9 2.39a1.5 1.5 0 0 1 2 0l5.5 4.94c.32.28.5.69.5 1.12v7.05c0 .83-.67 1.5-1.5 1.5H13a1.5 1.5 0 0 1-1.5-1.5V12a.5.5 0 0 0-.5-.5H9a.5.5 0 0 0-.5.5v3.5c0 .83-.67 1.5-1.5 1.5H4.5A1.5 1.5 0 0 1 3 15.5V8.45c0-.43.18-.84.5-1.12zm1.33.74a.5.5 0 0 0-.66 0l-5.5 4.94a.5.5 0 0 0-.17.38v7.05c0 .28.22.5.5.5H7a.5.5 0 0 0 .5-.5V12c0-.83.67-1.5 1.5-1.5h2c.83 0 1.5.67 1.5 1.5v3.5c0 .28.22.5.5.5h2.5a.5.5 0 0 0 .5-.5V8.45a.5.5 0 0 0-.17-.38z";
@@ -1770,7 +1792,7 @@ static class Updates
 
 static class About
 {
-    public const string Version = "4.2.2", Website = "https://tq-marketing.co.uk";
+    public const string Version = "4.3.0", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "EdgeSwipe\r\n(c) 2026 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
@@ -1939,7 +1961,7 @@ class SettingsForm : Form
         left = new Choice(Icons.TapL, "Hold top-left", Settings.CornerNames, Settings.CornerIcons, Settings.LeftCorner);
         right = new Choice(Icons.TapR, "Hold top-right", Settings.CornerNames, Settings.CornerIcons, Settings.RightCorner);
         swap = new Toggle(Icons.Swap, "Swap left and right edges", Settings.Swap);
-        bar = new Toggle(Icons.Sun, "Show brightness bar", Settings.ShowBar);
+        bar = new Toggle(Icons.Sun, "Show brightness pop-up", Settings.ShowBar);
         typing = new Toggle(Icons.Keyboard, "Ignore touchpad while typing", Settings.Typing);
         Toggle auto = new Toggle(Icons.Rocket, "Start with Windows", Settings.AutoStart);
         edge = new Slider(Icons.Width, "Edge width", "%", 4, 20, Settings.EdgeWidth);
@@ -2441,7 +2463,7 @@ class App : NativeWindow
         gesture.OnEnd = Unfreeze;
         gesture.OnStep = Step;
         gesture.OnPosition = delegate(double x, double y) { ShowFinger(x, y); };
-        brightness.Changed = delegate(int level) { if (Settings.ShowBar) Post(delegate { bar.Display(level); }); };
+        brightness.Changed = delegate(int level) { if (Settings.ShowBar && Flyouts.Ask(Flyouts.ShowBrightness) != 1) Post(delegate { bar.Display(level); }); };
         Apply();
 
         // If the touchpad goes quiet, treat it as a lifted finger so the pointer never stays frozen.
@@ -2544,6 +2566,11 @@ if (action == 1) Combo(0x5B, 0x10, 0x53);   // Win+Shift+S
         {
             Target t = corner < 0 ? Settings.LeftOpen : Settings.RightOpen;
             if (t != null && !t.Open()) bar.Display(Icons.Off, "Couldn't open " + t.Name);
+        }
+        else if (action == 6)
+        {
+            int said = Flyouts.Ask(Flyouts.ToggleMeeting);
+            bar.Display(said > 0 ? Icons.Meeting : Icons.Off, said == 2 ? "Meeting mode on" : said == 1 ? "Meeting mode off" : "Open or update TQ Flyouts first");
         }
     }
     static void Combo(params byte[] keys)
