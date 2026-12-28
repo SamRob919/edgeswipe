@@ -1,0 +1,72 @@
+name: Build and release
+
+# Every change is built and photographed. Changes to main are also published, and the app updates itself from there.
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build EdgeSwipe
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory build/edgeswipe -Force | Out-Null
+          Copy-Item EdgeSwipe.bat build/edgeswipe/EdgeSwipe.cs
+          Set-Location build/edgeswipe
+          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
+          $opt = '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/r:System.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.Management.dll'
+          & $csc @opt /out:EdgeSwipe.exe EdgeSwipe.cs
+          if ($LASTEXITCODE) { exit 1 }
+          Start-Process .\EdgeSwipe.exe /icon -Wait
+          & $csc @opt /win32icon:EdgeSwipe.ico /out:EdgeSwipe2.exe EdgeSwipe.cs
+          if ($LASTEXITCODE) { exit 1 }
+          Move-Item EdgeSwipe2.exe EdgeSwipe.exe -Force
+
+      - name: Collect the files
+        id: files
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory release -Force | Out-Null
+          Copy-Item build/edgeswipe/EdgeSwipe.exe release/EdgeSwipe.exe
+          Copy-Item EdgeSwipe.bat release/
+          $e = [regex]::Match((Get-Content EdgeSwipe.bat -Raw), 'const string Version = "([\d.]+)"').Groups[1].Value
+          if (-not $e) { throw 'Version number not found' }
+          $h = { param($n) (Get-FileHash "release/$n" -Algorithm SHA256).Hash }
+          "edgeswipe|$e|EdgeSwipe.exe|$(& $h 'EdgeSwipe.exe')`n" | Set-Content release/versions.txt -NoNewline -Encoding ascii
+          Get-Content release/versions.txt
+          Get-ChildItem release | Format-Table Name, Length
+          "title=EdgeSwipe $e" >> $env:GITHUB_OUTPUT
+
+      - name: Open the app and photograph it
+        shell: powershell
+        run: ./tools/photograph.ps1
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: photos
+          path: photos
+          if-no-files-found: warn
+
+      - name: Publish
+        if: github.ref == 'refs/heads/main'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TITLE: ${{ steps.files.outputs.title }}
+        run: |
+          gh release create "build-${{ github.run_number }}" (Get-ChildItem release).FullName --target ${{ github.sha }} --title "$env:TITLE" --notes "EdgeSwipe picks this up by itself. To install it for the first time, download EdgeSwipe.bat and double-click it." --latest
+          if ($LASTEXITCODE) { exit 1 }
