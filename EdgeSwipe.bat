@@ -54,7 +54,7 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("TQ Marketing")]
 [assembly: AssemblyCopyright("(c) 2026 TQ Marketing")]
 [assembly: AssemblyDescription("Touchpad edge gestures for brightness and volume")]
-[assembly: AssemblyVersion("4.2.1.0")]
+[assembly: AssemblyVersion("4.2.2.0")]
 
 // Gesture logic only. Positions are fractions of the touchpad, 0..1 (y grows downwards).
 public class Gesture
@@ -1324,7 +1324,7 @@ class Choice : Control
         if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter || e.KeyCode == Keys.Down) Open();
         base.OnKeyDown(e);
     }
-    protected override void OnKeyUp(KeyEventArgs e) { keys = true; Invalidate(); base.OnKeyUp(e); }
+    protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode == Keys.Tab) keys = true; Invalidate(); base.OnKeyUp(e); }
     protected override void OnLostFocus(EventArgs e) { keys = false; Invalidate(); base.OnLostFocus(e); }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1360,7 +1360,7 @@ class ActionRow : Control
         if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) OnClick(EventArgs.Empty);
         base.OnKeyDown(e);
     }
-    protected override void OnKeyUp(KeyEventArgs e) { keys = true; Invalidate(); base.OnKeyUp(e); }
+    protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode == Keys.Tab) keys = true; Invalidate(); base.OnKeyUp(e); }
     protected override void OnLostFocus(EventArgs e) { keys = false; Invalidate(); base.OnLostFocus(e); }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1420,7 +1420,7 @@ class Slider : Control
         else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) Value++;
         base.OnKeyDown(e);
     }
-    protected override void OnKeyUp(KeyEventArgs e) { keys = true; Invalidate(); base.OnKeyUp(e); }
+    protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode == Keys.Tab) keys = true; Invalidate(); base.OnKeyUp(e); }
     protected override void OnLostFocus(EventArgs e) { keys = false; Invalidate(); base.OnLostFocus(e); }
     protected override void OnPaint(PaintEventArgs e)
     {
@@ -1770,7 +1770,7 @@ static class Updates
 
 static class About
 {
-    public const string Version = "4.2.1", Website = "https://tq-marketing.co.uk";
+    public const string Version = "4.2.2", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "EdgeSwipe\r\n(c) 2026 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
@@ -1842,7 +1842,7 @@ class NavItem : Control
         if (e.KeyCode == Keys.Space || e.KeyCode == Keys.Enter) OnClick(EventArgs.Empty);
         base.OnKeyDown(e);
     }
-    protected override void OnKeyUp(KeyEventArgs e) { keys = true; Invalidate(); base.OnKeyUp(e); }
+    protected override void OnKeyUp(KeyEventArgs e) { if (e.KeyCode == Keys.Tab) keys = true; Invalidate(); base.OnKeyUp(e); }
     protected override void OnLostFocus(EventArgs e) { keys = false; Invalidate(); base.OnLostFocus(e); }
     protected override void OnPaint(PaintEventArgs e)
     {
