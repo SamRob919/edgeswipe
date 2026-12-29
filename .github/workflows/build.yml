@@ -54,6 +54,13 @@ jobs:
         shell: powershell
         run: ./tools/photograph.ps1
 
+      - name: Print photos for checking
+        if: always()
+        shell: pwsh
+        run: |
+          Copy-Item build/edgeswipe/EdgeSwipe.ico photos/zz-icon.ico -ErrorAction SilentlyContinue
+          Get-ChildItem photos | ForEach-Object { $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)); "IMG-BEGIN $($_.Name)"; for ($i = 0; $i -lt $b.Length; $i += 4000) { "IMG $($b.Substring($i, [Math]::Min(4000, $b.Length - $i)))" }; "IMG-END" }
+
       - uses: actions/upload-artifact@v4
         if: always()
         with:
