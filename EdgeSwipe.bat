@@ -868,15 +868,13 @@ static class Ui
             float w = n >= 48 ? 14 : 17;
             using (Pen dark = new Pen(Color.FromArgb(0x8C, 0, 0, 0), w + 1.6f)) { dark.LineJoin = LineJoin.Miter; g.DrawPath(dark, p); }
             using (LinearGradientBrush b = new LinearGradientBrush(new PointF(20, 15), new PointF(80, 90), Color.White, Color.White))
-            using (Pen metal = new Pen(b, w))
             {
                 ColorBlend k = new ColorBlend();
                 k.Positions = new float[] { 0, 0.22f, 0.45f, 0.62f, 0.82f, 1 };
                 k.Colors = new Color[] { Color.FromArgb(0xD6, 0xF2, 0xEE), Color.FromArgb(0x8C, 0xC3, 0xBD), Color.FromArgb(0x4C, 0x7C, 0x77),
                     Color.FromArgb(0xA9, 0xD8, 0xD2), Color.FromArgb(0x5F, 0x93, 0x8D), Color.FromArgb(0x35, 0x60, 0x5B) };
-                b.InterpolationColors = k;
-                metal.LineJoin = LineJoin.Miter;
-                g.DrawPath(metal, p);
+                b.InterpolationColors = k;   // set before the pen is made: a pen copies its brush
+                using (Pen metal = new Pen(b, w)) { metal.LineJoin = LineJoin.Miter; g.DrawPath(metal, p); }
             }
             if (n >= 48) using (Pen groove = new Pen(Color.FromArgb(0x07, 0x22, 0x1A), 3.2f)) g.DrawPath(groove, p);   // the double line
         }
@@ -1830,7 +1828,7 @@ static class Updates
 
 static class About
 {
-    public const string Version = "4.4.0", Website = "https://tq-marketing.co.uk";
+    public const string Version = "4.4.1", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "EdgeSwipe\r\n(c) 2026 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
