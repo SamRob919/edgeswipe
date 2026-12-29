@@ -54,6 +54,23 @@ jobs:
         shell: powershell
         run: ./tools/photograph.ps1
 
+      - name: Photograph the tray
+        if: always()
+        shell: powershell
+        run: |
+          Add-Type -AssemblyName System.Windows.Forms, System.Drawing
+          Get-Process TQ-Flyouts, EdgeSwipe -ErrorAction SilentlyContinue | Stop-Process -Force
+          $p = Start-Process "build\edgeswipe\EdgeSwipe.exe" -PassThru
+          Start-Sleep 12
+          Get-ChildItem 'HKCU:\Control Panel\NotifyIconSettings' -ErrorAction SilentlyContinue | ForEach-Object { Set-ItemProperty $_.PSPath IsPromoted 1 -Type DWord }
+          Start-Sleep 4
+          $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
+          $i = New-Object System.Drawing.Bitmap 360, 60
+          $g = [System.Drawing.Graphics]::FromImage($i)
+          $g.CopyFromScreen($b.Width - 360, $b.Height - 60, 0, 0, $i.Size)
+          $i.Save("$pwd\photos\tray.png")
+          Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
+
       - name: Print photos for checking
         if: always()
         shell: pwsh
