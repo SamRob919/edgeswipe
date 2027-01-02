@@ -1803,6 +1803,10 @@ static class Updates
         string fresh = Exe + ".new", old = Exe + ".old";
         try
         {
+            // Look again first: a newer version may have come out since the last check.
+            string[] latest;
+            using (WebClient c = new WebClient()) latest = Find(c.DownloadString(Base + "versions.txt"));
+            if (latest != null) { version = latest[1]; file = latest[2]; hash = latest[3]; }
             Say("Downloading version " + version + "...");
             using (WebClient c = new WebClient()) c.DownloadFile(Base + file, fresh);
             string actual;
@@ -1823,6 +1827,7 @@ static class Updates
         catch (Exception)
         {
             try { File.Delete(fresh); } catch (Exception) { }
+            version = null;   // check from scratch next time
             Say("Update failed. Try again");
         }
         finally { busy = 0; }
@@ -1831,7 +1836,7 @@ static class Updates
 
 static class About
 {
-    public const string Version = "4.5.2", Website = "https://tq-marketing.co.uk";
+    public const string Version = "4.5.3", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "EdgeSwipe\r\n(c) 2026 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
