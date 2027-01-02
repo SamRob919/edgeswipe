@@ -123,7 +123,7 @@ class ShelfItem
     public string Text;      // set for text and links
     public bool Ours;        // lives in the shelf's own folder, and goes when it's removed
     public Bitmap Thumb;
-    public bool Busy, Selected;
+    public bool Busy, Selected, Asked;
     public bool IsFolder { get { return Directory.Exists(Path); } }
     public bool Exists { get { return File.Exists(Path) || Directory.Exists(Path); } }
     public string Ext { get { return System.IO.Path.GetExtension(Path).ToLowerInvariant(); } }
@@ -239,6 +239,7 @@ static class Shelf
             All.Remove(i);
             if (i.Ours) try { if (i.IsFolder) Directory.Delete(i.Path, true); else File.Delete(i.Path); } catch (Exception) { }
             if (i.Thumb != null) { i.Thumb.Dispose(); i.Thumb = null; }
+            i.Asked = false;
         }
         Save();
         Tell();
@@ -285,8 +286,10 @@ static class Thumbs
                 BitmapData d = raw.LockBits(r, ImageLockMode.ReadOnly, raw.PixelFormat);
                 try
                 {
+                    // Rows can be stored bottom-up, with the first row last in memory.
+                    IntPtr start = d.Stride < 0 ? new IntPtr(d.Scan0.ToInt64() + (long)d.Stride * (d.Height - 1)) : d.Scan0;
                     byte[] bytes = new byte[Math.Abs(d.Stride) * d.Height];
-                    Marshal.Copy(d.Scan0, bytes, 0, bytes.Length);
+                    Marshal.Copy(start, bytes, 0, bytes.Length);
                     bool alpha = false;
                     for (int i = 3; i < bytes.Length; i += 4) if (bytes[i] != 0) { alpha = true; break; }
                     using (Bitmap b = new Bitmap(d.Width, d.Height, d.Stride, alpha ? PixelFormat.Format32bppPArgb : PixelFormat.Format32bppRgb, d.Scan0))
@@ -1925,11 +1928,11 @@ class ShelfForm : Form
             ShelfItem it = Shelf.All[i];
             if (it.Selected) Ui.Fill(g, Ui.Mix(Ui.Back, Ui.Accent, 0.16f), r.X, r.Y, r.Width, r.Height, Ui.S(10));
             else if (i == hoverTile) Ui.Fill(g, Ui.Card, r.X, r.Y, r.Width, r.Height, Ui.S(10));
-            if (it.Thumb == null) it.Thumb = Thumbs.Make(it.Path, Ui.S(Thumb) * 2) ?? new Bitmap(1, 1);
+            if (it.Thumb == null) Ask4Thumb(it);
             int t = Ui.S(Thumb);
             Rectangle box = new Rectangle(r.X + (r.Width - t) / 2, r.Y + Ui.S(8), t, t);
             if (it.Text != null && it.Ext == ".txt") DrawText(g, it, box);
-            else if (it.Thumb.Width > 1)
+            else if (it.Thumb != null && it.Thumb.Width > 1)
             {
                 double k = Math.Min((double)t / it.Thumb.Width, (double)t / it.Thumb.Height);
                 int w = (int)(it.Thumb.Width * k), h = (int)(it.Thumb.Height * k);
@@ -1954,6 +1957,20 @@ class ShelfForm : Form
         }
         string foot = Status ?? "Drag out to use  \u00B7  Right-click for more";
         Ui.Write(g, foot, small, Status != null ? Ui.Accent : Ui.Muted, new Rectangle(Ui.S(Pad), ClientSize.Height - Ui.S(Foot), ClientSize.Width - 2 * Ui.S(Pad), Ui.S(Foot) - Ui.S(6)), TextFormatFlags.HorizontalCenter);
+    }
+    // Pictures of files are made in the background, so a big video can't hold up the shelf.
+    void Ask4Thumb(ShelfItem it)
+    {
+        if (it.Asked) return;
+        it.Asked = true;
+        string path = it.Path;
+        int size = Ui.S(Thumb) * 2;
+        ThreadPool.QueueUserWorkItem(delegate
+        {
+            Bitmap b = null;
+            try { b = Thumbs.Make(path, size); } catch (Exception) { }
+            try { BeginInvoke((Action)delegate { it.Thumb = b ?? new Bitmap(1, 1); Invalidate(); }); } catch (Exception) { }
+        });
     }
     // Text and notes show their first words, like a sticky note.
     static void DrawText(Graphics g, ShelfItem it, Rectangle box)
