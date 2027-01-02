@@ -1,46 +1,39 @@
 name: Build and release
-
-# Temporary: builds and checks TQ Shelf until it has its own GitHub project.
-on:
-  workflow_dispatch:
-
+on: workflow_dispatch
 jobs:
-  build:
+  probe:
     runs-on: windows-latest
-    timeout-minutes: 30
     steps:
       - uses: actions/checkout@v4
-      - name: Build TQ Shelf
+      - name: Compile with Windows PDF reader
         shell: pwsh
         run: |
-          New-Item -ItemType Directory build -Force | Out-Null
-          Copy-Item TQShelf.bat build/TQShelf.cs
-          Set-Location build
-          $csc = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-          $opt = '/nologo', '/target:winexe', '/platform:x64', '/optimize+', '/r:System.dll', '/r:System.Drawing.dll', '/r:System.Windows.Forms.dll', '/r:System.IO.Compression.dll', '/r:System.IO.Compression.FileSystem.dll'
-          & $csc @opt /out:TQShelf.exe TQShelf.cs
-          if ($LASTEXITCODE) { exit 1 }
-          Start-Process .\TQShelf.exe /icon -Wait
-          & $csc @opt /win32icon:TQShelf.ico /out:TQShelf2.exe TQShelf.cs
-          if ($LASTEXITCODE) { exit 1 }
-          Move-Item TQShelf2.exe TQShelf.exe -Force
-          New-Item -ItemType Directory ../release -Force | Out-Null
-          Copy-Item TQShelf.exe, TQShelf.ico ../release/
-          Get-ChildItem ../release | Format-Table Name, Length
-      - name: Check converting
+          $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+          $wm = "$env:WINDIR\System32\WinMetadata"
+          Get-ChildItem $fw -Filter System.Runtime*.dll | Select-Object Name
+          Get-ChildItem $fw -Filter System.Threading.Tasks.dll | Select-Object Name
+          & "$fw\csc.exe" /nologo /out:probe\Probe.exe "/r:$wm\Windows.Data.winmd" "/r:$wm\Windows.Storage.winmd" "/r:$wm\Windows.Foundation.winmd" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$fw\System.Runtime.dll" "/r:$fw\System.Threading.Tasks.dll" "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" "/r:$fw\System.IO.dll" probe\Probe.cs
+          "exit $LASTEXITCODE"
+      - name: Make a PDF and render it
         shell: pwsh
         run: |
-          $p = Start-Process release\TQShelf.exe -ArgumentList '/selftest', "$pwd\selftest" -Wait -PassThru
-          Get-Content selftest\report.txt
-          Get-ChildItem selftest | Format-Table Name, Length
-          if ($p.ExitCode -ne 0) { exit 1 }
-      - name: Open the app and photograph it
-        if: always()
-        shell: powershell
-        run: ./tools/photograph.ps1
-      - name: Print photos for checking
-        if: always()
+          Copy-Item TQShelf.bat build.cs -Force
+          $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
+          & "$fw\csc.exe" /nologo /target:winexe /platform:x64 /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /out:TQShelf.exe build.cs
+          Start-Process .\TQShelf.exe -ArgumentList '/selftest', "$pwd\st" -Wait
+          Set-Location st
+          ..\probe\Probe.exe "Test picture.pdf"
+      - name: Downloads
         shell: pwsh
         run: |
-          Copy-Item release/TQShelf.ico photos/zz-icon.ico -ErrorAction SilentlyContinue
-          Get-ChildItem photos | ForEach-Object { $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName)); "IMG-BEGIN $($_.Name)"; for ($i = 0; $i -lt $b.Length; $i += 4000) { "IMG $($b.Substring($i, [Math]::Min(4000, $b.Length - $i)))" }; "IMG-END" }
+          $ProgressPreference = 'SilentlyContinue'
+          foreach ($u in 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip','https://www.7-zip.org/a/7zr.exe','https://www.7-zip.org/a/7z2409-x64.exe','https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-windows-x86_64.zip') {
+            try { $r = Invoke-WebRequest $u -Method Head -MaximumRedirection 5; "$u -> $($r.StatusCode) $($r.Headers['Content-Length'])" } catch { "$u FAILED $_" }
+          }
+          Invoke-WebRequest 'https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip' -OutFile ff.zip
+          Expand-Archive ff.zip ff
+          $e = Get-ChildItem ff -Recurse -Filter ffmpeg.exe | Select-Object -First 1
+          "$($e.FullName) $($e.Length)"
+          & $e.FullName -hide_banner -encoders | Select-String 'webp|av1|264|mp3|aac|opus|vorbis|flac|gif'
+          & $e.FullName -hide_banner -demuxers | Select-String 'heif|mov|webp'
+          & $e.FullName -hide_banner -decoders | Select-String 'hevc|webp|av1'
