@@ -191,6 +191,8 @@ static class Native
     [DllImport("user32.dll")]
     public static extern bool SetForegroundWindow(IntPtr h);
     [DllImport("user32.dll")]
+    public static extern bool AllowSetForegroundWindow(int pid);   // lets the copy already running come to the front
+    [DllImport("user32.dll")]
     public static extern bool DestroyIcon(IntPtr h);
     [DllImport("dwmapi.dll")]
     static extern int DwmSetWindowAttribute(IntPtr h, int attr, ref int value, int size);
@@ -1829,7 +1831,7 @@ static class Updates
 
 static class About
 {
-    public const string Version = "4.5.0", Website = "https://tq-marketing.co.uk";
+    public const string Version = "4.5.1", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "EdgeSwipe\r\n(c) 2026 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
@@ -2206,6 +2208,9 @@ class SettingsForm : Form
             }
             else Show();
         }
+        // Windows only lets the app you clicked come to the front, so jump above everything for a moment.
+        TopMost = true;
+        TopMost = false;
         Activate();
         Native.SetForegroundWindow(Handle);
     }
@@ -2477,7 +2482,7 @@ class App : NativeWindow
         using (EventWaitHandle show = new EventWaitHandle(false, EventResetMode.AutoReset, "EdgeSwipe_Show"))
         using (EventWaitHandle quit = new EventWaitHandle(false, EventResetMode.AutoReset, "EdgeSwipe_Quit"))
         {
-            if (!first) { show.Set(); return; }   // already running: just open its window
+            if (!first) { Native.AllowSetForegroundWindow(-1); show.Set(); return; }   // already running: just open its window
             Settings.Load();
             if (arg == "/setup") Installer.Register();
             App app = new App();
