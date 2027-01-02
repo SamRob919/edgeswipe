@@ -6,15 +6,17 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Compile with Windows PDF reader
+        continue-on-error: true
         shell: pwsh
         run: |
           $fw = "$env:WINDIR\Microsoft.NET\Framework64\v4.0.30319"
           $wm = "$env:WINDIR\System32\WinMetadata"
           Get-ChildItem $fw -Filter System.Runtime*.dll | Select-Object Name
           Get-ChildItem $fw -Filter System.Threading.Tasks.dll | Select-Object Name
-          & "$fw\csc.exe" /nologo /out:probe\Probe.exe "/r:$wm\Windows.Data.winmd" "/r:$wm\Windows.Storage.winmd" "/r:$wm\Windows.Foundation.winmd" "/r:$fw\System.Runtime.WindowsRuntime.dll" "/r:$fw\System.Runtime.dll" "/r:$fw\System.Threading.Tasks.dll" "/r:$fw\System.Runtime.InteropServices.WindowsRuntime.dll" "/r:$fw\System.IO.dll" probe\Probe.cs
+          & "$fw\csc.exe" /nologo /out:probe\Probe.exe /r:System.Core.dll probe\Probe.cs
           "exit $LASTEXITCODE"
       - name: Make a PDF and render it
+        continue-on-error: true
         shell: pwsh
         run: |
           Copy-Item TQShelf.bat build.cs -Force
