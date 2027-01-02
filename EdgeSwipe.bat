@@ -1831,7 +1831,7 @@ static class Updates
 
 static class About
 {
-    public const string Version = "4.5.1", Website = "https://tq-marketing.co.uk";
+    public const string Version = "4.5.2", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "EdgeSwipe\r\n(c) 2026 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
@@ -1940,6 +1940,10 @@ class PageView : Panel
     }
     protected override void OnHandleCreated(EventArgs e) { base.OnHandleCreated(e); Native.Theme(Handle, "DarkMode_Explorer"); }
     protected override void OnResize(EventArgs e) { base.OnResize(e); Arrange(); }
+    // Draw the whole page in one go while it scrolls, so text doesn't smear or tear.
+    protected override CreateParams CreateParams { get { CreateParams p = base.CreateParams; p.ExStyle |= 0x02000000; return p; } }
+    protected override void OnScroll(ScrollEventArgs se) { base.OnScroll(se); Invalidate(true); }
+    protected override void OnMouseWheel(MouseEventArgs e) { base.OnMouseWheel(e); Invalidate(true); }
     static int HeightOf(Control c, int w)
     {
         Group g = c as Group;
