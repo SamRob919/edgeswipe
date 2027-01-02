@@ -41,7 +41,6 @@ foreach ($page in 'Home', 'Converting', 'Settings', 'About') { Press $w $page; P
 
 # Some things to put on the shelf: the test pictures, a text file and a folder.
 $demo = "$pwd\demo"
-Copy-Item selftest\*.png, selftest\*.jpg, selftest\*.pdf $demo -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $demo -Force | Out-Null
 Copy-Item selftest\* $demo -Include *.png, *.jpg, *.pdf, *.zip
 "Meeting notes for Monday" | Set-Content "$demo\Notes.txt"
