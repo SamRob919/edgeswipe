@@ -4,7 +4,7 @@ cls
 title TQ Shelf Setup
 set "DIR=%LOCALAPPDATA%\TQShelf"
 set "CSC=%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\csc.exe"
-set "OPT=/nologo /target:winexe /platform:x64 /optimize+ /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll"
+set "OPT=/nologo /target:winexe /platform:x64 /optimize+ /r:System.dll /r:System.Drawing.dll /r:System.Windows.Forms.dll /r:System.IO.Compression.dll /r:System.IO.Compression.FileSystem.dll /r:System.Core.dll /lib:%WINDIR%\Microsoft.NET\Framework64\v4.0.30319\WPF /r:PresentationCore.dll /r:WindowsBase.dll /r:System.Xaml.dll"
 if not exist "%CSC%" goto nocsc
 if not exist "%DIR%" mkdir "%DIR%"
 echo.
@@ -54,7 +54,7 @@ using Microsoft.Win32;
 [assembly: AssemblyCompany("TQ Marketing")]
 [assembly: AssemblyCopyright("(c) 2027 TQ Marketing")]
 [assembly: AssemblyDescription("Shake the cursor to open a shelf for files")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 static class Native
 {
@@ -311,15 +311,156 @@ static class Thumbs
     }
 }
 
-// Converting, with nothing extra to install: pictures and PDFs are done here,
-// Word, Excel and PowerPoint files by the Microsoft Office already on the laptop.
+
+// Free helper programs fetched the first time they're needed, kept in TQ Shelf's own folder.
+// None of them is changed; each keeps its own licence (see About > Licences).
+static class Tools
+{
+    public static string Dir { get { return System.IO.Path.Combine(Shelf.Dir, "Tools"); } }
+    // Set by the app: asks the person on screen, and shows progress on the shelf.
+    public static Func<string, string, bool> Ask;
+    public static Action<string> Status;
+
+    class Tool { public string Name, About, Size, Exe; }
+    static readonly Dictionary<string, Tool> all = new Dictionary<string, Tool>
+    {
+        { "ffmpeg", new Tool { Name = "FFmpeg", About = "the free video and audio converter", Size = "about 120 MB", Exe = @"ffmpeg\ffmpeg.exe" } },
+        { "7z", new Tool { Name = "7-Zip", About = "the free archive tool, for 7z, RAR and other archives", Size = "about 2 MB", Exe = @"7zip\7z.exe" } },
+        { "pandoc", new Tool { Name = "Pandoc", About = "the free document converter, for e-books, web pages and Markdown", Size = "about 40 MB", Exe = @"pandoc\pandoc.exe" } },
+    };
+    public static bool Has(string key) { return File.Exists(System.IO.Path.Combine(Dir, all[key].Exe)); }
+    public static string Path(string key)
+    {
+        Tool t = all[key];
+        string exe = System.IO.Path.Combine(Dir, t.Exe);
+        if (File.Exists(exe)) return exe;
+        if (Ask != null && !Ask("Get " + t.Name + "?", "This needs " + t.Name + ", " + t.About + ". TQ Shelf fetches it once (" + t.Size + ") and keeps it for next time. Nothing else is installed."))
+            throw new OperationCanceledException("Not downloaded");
+        Directory.CreateDirectory(Dir);
+        string tmp = System.IO.Path.Combine(Dir, "download.tmp");
+        try
+        {
+            if (key == "ffmpeg")
+            {
+                Fetch("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip", tmp, t.Name);
+                Say("Unpacking " + t.Name + "...");
+                Take(tmp, "/bin/ffmpeg.exe", exe);
+                Take(tmp, "/LICENSE", System.IO.Path.Combine(System.IO.Path.GetDirectoryName(exe), "LICENSE.txt"));
+            }
+            else if (key == "pandoc")
+            {
+                Fetch("https://github.com/jgm/pandoc/releases/download/3.6.4/pandoc-3.6.4-windows-x86_64.zip", tmp, t.Name);
+                Say("Unpacking " + t.Name + "...");
+                Take(tmp, "/pandoc.exe", exe);
+                Take(tmp, "/COPYING.rtf", System.IO.Path.Combine(System.IO.Path.GetDirectoryName(exe), "COPYING.rtf"));
+            }
+            else
+            {
+                // 7zr.exe can only open .7z files, so it's used once to take the full 7-Zip out of its own installer.
+                string dir = System.IO.Path.GetDirectoryName(exe), zr = System.IO.Path.Combine(dir, "7zr.exe");
+                Directory.CreateDirectory(dir);
+                Fetch("https://www.7-zip.org/a/7zr.exe", zr, t.Name);
+                Fetch("https://www.7-zip.org/a/7z2409-x64.exe", tmp, t.Name);
+                Say("Unpacking " + t.Name + "...");
+                Run.Exe(zr, "x -y \"-o" + dir + "\" \"" + tmp + "\" 7z.exe 7z.dll License.txt", null);
+                try { File.Delete(zr); } catch (Exception) { }
+            }
+        }
+        finally { try { File.Delete(tmp); } catch (Exception) { } }
+        if (!File.Exists(exe)) throw new IOException(t.Name + " couldn't be set up. Check the internet connection and try again.");
+        return exe;
+    }
+    static void Say(string s) { if (Status != null) Status(s); }
+    static void Fetch(string url, string file, string name)
+    {
+        ServicePointManager.SecurityProtocol = (SecurityProtocolType)3072;
+        HttpWebRequest r = (HttpWebRequest)WebRequest.Create(url);
+        r.UserAgent = "TQShelf/" + About.Version;
+        r.AllowAutoRedirect = true;
+        using (WebResponse w = r.GetResponse())
+        using (Stream s = w.GetResponseStream())
+        using (FileStream f = File.Create(file))
+        {
+            long total = w.ContentLength, got = 0;
+            byte[] buf = new byte[1 << 16];
+            int n, shown = -1;
+            while ((n = s.Read(buf, 0, buf.Length)) > 0)
+            {
+                f.Write(buf, 0, n);
+                got += n;
+                int pc = total > 0 ? (int)(got * 100 / total) : -1;
+                if (pc != shown && total > 200000) { shown = pc; Say("Getting " + name + "... " + pc + "%"); }
+            }
+        }
+    }
+    static void Take(string zip, string ending, string to)
+    {
+        using (ZipArchive z = ZipFile.OpenRead(zip))
+            foreach (ZipArchiveEntry e in z.Entries)
+                if (e.FullName.EndsWith(ending, StringComparison.OrdinalIgnoreCase))
+                {
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(to));
+                    e.ExtractToFile(to, true);
+                    return;
+                }
+    }
+}
+
+static class Run
+{
+    // Runs a helper program out of sight and waits. Throws with its last words if it fails.
+    public static string Exe(string exe, string args, string dir)
+    {
+        ProcessStartInfo p = new ProcessStartInfo(exe, args);
+        p.UseShellExecute = false;
+        p.CreateNoWindow = true;
+        p.RedirectStandardError = true;
+        p.RedirectStandardOutput = true;
+        p.StandardErrorEncoding = p.StandardOutputEncoding = Encoding.UTF8;
+        if (dir != null) p.WorkingDirectory = dir;
+        using (Process x = Process.Start(p))
+        {
+            System.Threading.Tasks.Task<string> output = x.StandardOutput.ReadToEndAsync();
+            string err = x.StandardError.ReadToEnd();
+            x.WaitForExit();
+            string all = output.Result + err;
+            if (x.ExitCode != 0)
+            {
+                string[] lines = err.Trim().Split('\n');
+                string last = lines.Length > 0 ? lines[lines.Length - 1].Trim() : "";
+                throw new IOException(last == "" ? System.IO.Path.GetFileNameWithoutExtension(exe) + " stopped with code " + x.ExitCode : last);
+            }
+            return all;
+        }
+    }
+    public static string Q(string s) { return "\"" + s + "\""; }
+}
+
+// What something can be turned into. One Target is one slice of the wheel.
+class Target
+{
+    public string Label, Icon, Tool;
+    public bool Together;      // makes one file from all the items, instead of one each
+    public Func<ShelfItem, string> Each;
+    public Func<List<ShelfItem>, string> All;
+    public Target(string label, string icon, Func<ShelfItem, string> each) { Label = label; Icon = icon; Each = each; }
+    public Target(string label, string icon, Func<List<ShelfItem>, string> all, bool together) { Label = label; Icon = icon; All = all; Together = together; }
+    public Target Needs(string tool) { Tool = tool; return this; }
+}
+
 static class Converter
 {
-    public static readonly string[] Pictures = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".ico" };
-    public static readonly string[] WordFiles = { ".doc", ".docx", ".rtf", ".odt", ".txt" };
+    public static readonly string[] Pictures = { ".png", ".jpg", ".jpeg", ".jfif", ".bmp", ".gif", ".tif", ".tiff", ".ico", ".webp", ".heic", ".heif", ".avif" };
+    public static readonly string[] WordFiles = { ".doc", ".docx", ".rtf", ".odt" };
     public static readonly string[] ExcelFiles = { ".xls", ".xlsx", ".xlsm", ".csv", ".ods" };
     public static readonly string[] SlideFiles = { ".ppt", ".pptx", ".odp" };
-    public static bool IsPicture(ShelfItem i) { return !i.IsFolder && Array.IndexOf(Pictures, i.Ext) >= 0; }
+    public static readonly string[] Videos = { ".mp4", ".mov", ".avi", ".mkv", ".wmv", ".webm", ".m4v", ".flv", ".3gp", ".mpg", ".mpeg", ".mts", ".ts" };
+    public static readonly string[] Sounds = { ".mp3", ".wav", ".m4a", ".aac", ".flac", ".ogg", ".opus", ".wma", ".aiff", ".aif", ".amr" };
+    public static readonly string[] Archives = { ".zip", ".7z", ".rar", ".tar", ".gz", ".tgz", ".bz2", ".xz", ".iso", ".cab" };
+    public static readonly string[] Books = { ".epub", ".md", ".markdown", ".html", ".htm", ".txt" };
+
+    static bool In(ShelfItem i, string[] list) { return !i.IsFolder && Array.IndexOf(list, i.Ext) >= 0; }
+    public static bool IsPicture(ShelfItem i) { return In(i, Pictures); }
 
     static int word = -1, excel = -1, slides = -1;
     static bool Has(ref int cache, string prog) { if (cache < 0) cache = Type.GetTypeFromProgID(prog) != null ? 1 : 0; return cache == 1; }
@@ -327,15 +468,132 @@ static class Converter
     public static bool HasExcel { get { return Has(ref excel, "Excel.Application"); } }
     public static bool HasPowerPoint { get { return Has(ref slides, "PowerPoint.Application"); } }
 
-    public static bool CanPdf(ShelfItem i)
+    static string Kind(ShelfItem i)
     {
-        if (i.IsFolder || i.Text != null) return i.Text != null && i.Ext == ".txt" && HasWord;
-        string e = i.Ext;
-        if (e == ".pdf") return false;
-        return IsPicture(i) || (Array.IndexOf(WordFiles, e) >= 0 && HasWord) || (Array.IndexOf(ExcelFiles, e) >= 0 && HasExcel) || (Array.IndexOf(SlideFiles, e) >= 0 && HasPowerPoint);
+        if (i.IsFolder) return "folder";
+        if (In(i, Pictures)) return "picture";
+        if (i.Ext == ".pdf") return "pdf";
+        if (In(i, WordFiles)) return "word";
+        if (In(i, ExcelFiles)) return "excel";
+        if (In(i, SlideFiles)) return "slides";
+        if (In(i, Videos)) return "video";
+        if (In(i, Sounds)) return "sound";
+        if (In(i, Archives)) return "archive";
+        if (In(i, Books)) return "book";
+        return "other";
     }
 
-    // Where a converted copy goes: beside the original, or Downloads for things that live on the shelf.
+    // The wheel's slices for these items, most useful first.
+    public static List<Target> For(List<ShelfItem> items)
+    {
+        List<Target> t = new List<Target>();
+        if (items.Count == 0) return t;
+        string k = Kind(items[0]);
+        foreach (ShelfItem i in items) if (Kind(i) != k) { k = "mixed"; break; }
+        bool many = items.Count > 1;
+        string e = items[0].Ext;
+        if (k == "picture")
+        {
+            if (many) t.Add(new Target("One PDF", Icons.File, OnePdf, true));
+            t.Add(new Target(many ? "PDFs" : "PDF", Icons.File, PicturePdf));
+            if (e != ".jpg" && e != ".jpeg") t.Add(new Target("JPG", Icons.Screenshot, delegate(ShelfItem i) { return Picture(i, ".jpg"); }));
+            if (e != ".png") t.Add(new Target("PNG", Icons.Screenshot, delegate(ShelfItem i) { return Picture(i, ".png"); }));
+            t.Add(new Target("Smaller", Icons.Speed, Smaller));
+            if (e != ".webp") t.Add(new Target("WebP", Icons.Screenshot, delegate(ShelfItem i) { return ViaFfmpeg(i, ".webp"); }).Needs("ffmpeg"));
+            t.Add(new Target("Rotate", Icons.Reset, Rotate));
+            t.Add(new Target("Square", Icons.Screenshot, Square));
+            if (e == ".gif") t.Add(new Target("MP4", Icons.Video, delegate(ShelfItem i) { return Media(i, ".mp4", "-movflags +faststart -pix_fmt yuv420p -vf \"scale=trunc(iw/2)*2:trunc(ih/2)*2\" -c:v libx264 -crf 20"); }).Needs("ffmpeg"));
+            if (e != ".avif") t.Add(new Target("AVIF", Icons.Screenshot, delegate(ShelfItem i) { return ViaFfmpeg(i, ".avif"); }).Needs("ffmpeg"));
+            if (e != ".ico") t.Add(new Target("Icon", Icons.Screenshot, Ico));
+            if (e != ".gif") t.Add(new Target("GIF", Icons.Screenshot, delegate(ShelfItem i) { return Picture(i, ".gif"); }));
+            if (e != ".bmp") t.Add(new Target("BMP", Icons.Screenshot, delegate(ShelfItem i) { return Picture(i, ".bmp"); }));
+            if (e != ".tif" && e != ".tiff") t.Add(new Target("TIFF", Icons.Screenshot, delegate(ShelfItem i) { return Picture(i, ".tiff"); }));
+        }
+        else if (k == "pdf")
+        {
+            t.Add(new Target("Pictures", Icons.Screenshot, delegate(ShelfItem i) { return PdfPictures(i, ".jpg"); }));
+            if (HasWord) t.Add(new Target("Word", Icons.File, delegate(ShelfItem i) { return Office.Word(i, ".docx"); }));
+            t.Add(new Target("PNG", Icons.Screenshot, delegate(ShelfItem i) { return PdfPictures(i, ".png"); }));
+            if (HasWord) t.Add(new Target("Text", Icons.File, delegate(ShelfItem i) { return Office.Word(i, ".txt"); }));
+        }
+        else if (k == "word")
+        {
+            if (HasWord)
+            {
+                t.Add(new Target(many ? "PDFs" : "PDF", Icons.File, delegate(ShelfItem i) { return Office.Word(i, ".pdf"); }));
+                if (e != ".docx") t.Add(new Target("DOCX", Icons.File, delegate(ShelfItem i) { return Office.Word(i, ".docx"); }));
+                if (e != ".odt") t.Add(new Target("ODT", Icons.File, delegate(ShelfItem i) { return Office.Word(i, ".odt"); }));
+                t.Add(new Target("Text", Icons.File, delegate(ShelfItem i) { return Office.Word(i, ".txt"); }));
+                if (e != ".rtf") t.Add(new Target("RTF", Icons.File, delegate(ShelfItem i) { return Office.Word(i, ".rtf"); }));
+                t.Add(new Target("Web page", Icons.Globe, delegate(ShelfItem i) { return Office.Word(i, ".html"); }));
+            }
+            t.Add(new Target("E-book", Icons.File, delegate(ShelfItem i) { return Book(i, ".epub"); }).Needs("pandoc"));
+            t.Add(new Target("Markdown", Icons.File, delegate(ShelfItem i) { return Book(i, ".md"); }).Needs("pandoc"));
+        }
+        else if (k == "excel")
+        {
+            if (HasExcel)
+            {
+                t.Add(new Target(many ? "PDFs" : "PDF", Icons.File, delegate(ShelfItem i) { return Office.Excel(i, ".pdf"); }));
+                if (e != ".xlsx") t.Add(new Target("XLSX", Icons.File, delegate(ShelfItem i) { return Office.Excel(i, ".xlsx"); }));
+                if (e != ".csv") t.Add(new Target("CSV", Icons.File, delegate(ShelfItem i) { return Office.Excel(i, ".csv"); }));
+                if (e != ".ods") t.Add(new Target("ODS", Icons.File, delegate(ShelfItem i) { return Office.Excel(i, ".ods"); }));
+                if (e != ".xls") t.Add(new Target("XLS", Icons.File, delegate(ShelfItem i) { return Office.Excel(i, ".xls"); }));
+            }
+        }
+        else if (k == "slides")
+        {
+            if (HasPowerPoint)
+            {
+                t.Add(new Target(many ? "PDFs" : "PDF", Icons.File, delegate(ShelfItem i) { return Office.Slides(i, ".pdf"); }));
+                t.Add(new Target("Pictures", Icons.Screenshot, delegate(ShelfItem i) { return Office.Slides(i, ".png"); }));
+                if (e != ".pptx") t.Add(new Target("PPTX", Icons.File, delegate(ShelfItem i) { return Office.Slides(i, ".pptx"); }));
+                if (e != ".odp") t.Add(new Target("ODP", Icons.File, delegate(ShelfItem i) { return Office.Slides(i, ".odp"); }));
+            }
+        }
+        else if (k == "video")
+        {
+            if (e != ".mp4") t.Add(new Target("MP4", Icons.Video, delegate(ShelfItem i) { return Media(i, ".mp4", Mp4); }).Needs("ffmpeg"));
+            t.Add(new Target("Smaller", Icons.Speed, delegate(ShelfItem i) { return Media(i, ".mp4", SmallMp4, " (smaller)"); }).Needs("ffmpeg"));
+            t.Add(new Target("GIF", Icons.Screenshot, delegate(ShelfItem i) { return Media(i, ".gif", "-vf \"fps=12,scale='min(480,iw)':-1:flags=lanczos,split[a][b];[a]palettegen[p];[b][p]paletteuse\" -loop 0"); }).Needs("ffmpeg"));
+            t.Add(new Target("MP3", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".mp3", "-vn -c:a libmp3lame -q:a 2"); }).Needs("ffmpeg"));
+            t.Add(new Target("M4A", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".m4a", "-vn -c:a aac -b:a 192k"); }).Needs("ffmpeg"));
+            t.Add(new Target("WAV", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".wav", "-vn -c:a pcm_s16le"); }).Needs("ffmpeg"));
+            t.Add(new Target("Still", Icons.Screenshot, delegate(ShelfItem i) { return Media(i, ".jpg", "-frames:v 1 -q:v 2", " (still)"); }).Needs("ffmpeg"));
+        }
+        else if (k == "sound")
+        {
+            if (e != ".mp3") t.Add(new Target("MP3", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".mp3", "-vn -c:a libmp3lame -q:a 2"); }).Needs("ffmpeg"));
+            if (e != ".m4a") t.Add(new Target("M4A", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".m4a", "-vn -c:a aac -b:a 192k"); }).Needs("ffmpeg"));
+            if (e != ".wav") t.Add(new Target("WAV", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".wav", "-vn -c:a pcm_s16le"); }).Needs("ffmpeg"));
+            if (e != ".flac") t.Add(new Target("FLAC", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".flac", "-vn -c:a flac"); }).Needs("ffmpeg"));
+            if (e != ".ogg") t.Add(new Target("OGG", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".ogg", "-vn -c:a libvorbis -q:a 5"); }).Needs("ffmpeg"));
+            if (e != ".opus") t.Add(new Target("Opus", Icons.Speaker, delegate(ShelfItem i) { return Media(i, ".opus", "-vn -c:a libopus -b:a 128k"); }).Needs("ffmpeg"));
+        }
+        else if (k == "archive")
+        {
+            t.Add(new Target("Unzip", Icons.Folder, Extract).Needs(e == ".zip" ? null : "7z"));
+            if (e != ".zip") t.Add(new Target("ZIP", Icons.Folder, delegate(ShelfItem i) { return Rezip(i, ".zip"); }).Needs("7z"));
+            if (e != ".7z") t.Add(new Target("7Z", Icons.Folder, delegate(ShelfItem i) { return Rezip(i, ".7z"); }).Needs("7z"));
+        }
+        else if (k == "book")
+        {
+            if (e != ".epub") t.Add(new Target("E-book", Icons.File, delegate(ShelfItem i) { return Book(i, ".epub"); }).Needs("pandoc"));
+            t.Add(new Target("Word", Icons.File, delegate(ShelfItem i) { return Book(i, ".docx"); }).Needs("pandoc"));
+            if (HasWord) t.Add(new Target("PDF", Icons.File, delegate(ShelfItem i) { return Book(i, ".pdf"); }).Needs("pandoc"));
+            if (e != ".html" && e != ".htm") t.Add(new Target("Web page", Icons.Globe, delegate(ShelfItem i) { return Book(i, ".html"); }).Needs("pandoc"));
+            if (e != ".md" && e != ".markdown") t.Add(new Target("Markdown", Icons.File, delegate(ShelfItem i) { return Book(i, ".md"); }).Needs("pandoc"));
+            if (e != ".txt") t.Add(new Target("Text", Icons.File, delegate(ShelfItem i) { return Book(i, ".txt"); }).Needs("pandoc"));
+        }
+        t.Add(new Target("ZIP", Icons.Folder, Zip, true));
+        t.Add(new Target("7Z", Icons.Folder, SevenZip, true).Needs("7z"));
+        // Don't offer to zip a zip.
+        if (k == "archive") t.RemoveAll(delegate(Target x) { return x.Together && (x.Label == "ZIP" || x.Label == "7Z"); });
+        return t;
+    }
+
+    // ----- where new files go -----
+    // Beside the original, or in Downloads for things that live on the shelf.
     public static string Folder(ShelfItem i)
     {
         string dir = System.IO.Path.GetDirectoryName(i.Path.TrimEnd('\\'));
@@ -362,10 +620,33 @@ static class Converter
         }
         catch (Exception) { return false; }
     }
-    static string Stem(ShelfItem i) { return System.IO.Path.GetFileNameWithoutExtension(i.Path.TrimEnd('\\')); }
+    public static string Stem(ShelfItem i) { return System.IO.Path.GetFileNameWithoutExtension(i.Path.TrimEnd('\\')); }
+    public static string Out(ShelfItem i, string ext) { return Out(i, "", ext); }
+    public static string Out(ShelfItem i, string extra, string ext) { return Shelf.Unique(Folder(i), (i.Text != null ? "Text" : Stem(i)) + extra, ext); }
+    static string Temp(string ext) { Directory.CreateDirectory(System.IO.Path.Combine(Shelf.Dir, "Temp")); return System.IO.Path.Combine(Shelf.Dir, "Temp", Guid.NewGuid().ToString("N") + ext); }
+    static void Gone(string f) { try { if (Directory.Exists(f)) Directory.Delete(f, true); else File.Delete(f); } catch (Exception) { } }
 
     // ----- pictures -----
+    // Windows reads the usual picture types; WebP, HEIC and AVIF go through Windows' own picture codecs,
+    // and if those aren't on this laptop, through FFmpeg.
     public static Bitmap Load(string path)
+    {
+        Bitmap b = null;
+        try { b = LoadGdi(path); } catch (Exception) { }
+        if (b == null) try { b = LoadWic(path); } catch (Exception) { }
+        if (b == null)
+        {
+            string png = Temp(".png");
+            try
+            {
+                Run.Exe(Tools.Path("ffmpeg"), "-hide_banner -loglevel error -y -i " + Run.Q(path) + " -frames:v 1 " + Run.Q(png), null);
+                b = LoadGdi(png);
+            }
+            finally { Gone(png); }
+        }
+        return b;
+    }
+    static Bitmap LoadGdi(string path)
     {
         byte[] data = File.ReadAllBytes(path);
         using (MemoryStream m = new MemoryStream(data))
@@ -375,13 +656,42 @@ static class Converter
             b.SetResolution(96, 96);
             using (Graphics g = Graphics.FromImage(b)) g.DrawImage(i, 0, 0, i.Width, i.Height);
             if (Array.IndexOf(i.PropertyIdList, 0x0112) >= 0)   // phone photos say which way up they are
-            {
-                int o = BitConverter.ToUInt16(i.GetPropertyItem(0x0112).Value, 0);
-                RotateFlipType[] turn = { RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipX, RotateFlipType.Rotate180FlipNone,
-                    RotateFlipType.Rotate180FlipX, RotateFlipType.Rotate90FlipX, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate270FlipX, RotateFlipType.Rotate270FlipNone };
-                if (o > 0 && o < turn.Length) b.RotateFlip(turn[o]);
-            }
+                Turn(b, BitConverter.ToUInt16(i.GetPropertyItem(0x0112).Value, 0));
             return b;
+        }
+    }
+    static void Turn(Bitmap b, int o)
+    {
+        RotateFlipType[] turn = { RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipNone, RotateFlipType.RotateNoneFlipX, RotateFlipType.Rotate180FlipNone,
+            RotateFlipType.Rotate180FlipX, RotateFlipType.Rotate90FlipX, RotateFlipType.Rotate90FlipNone, RotateFlipType.Rotate270FlipX, RotateFlipType.Rotate270FlipNone };
+        if (o > 0 && o < turn.Length) b.RotateFlip(turn[o]);
+    }
+    static Bitmap LoadWic(string path)
+    {
+        using (FileStream f = File.OpenRead(path))
+        {
+            System.Windows.Media.Imaging.BitmapDecoder d = System.Windows.Media.Imaging.BitmapDecoder.Create(f,
+                System.Windows.Media.Imaging.BitmapCreateOptions.None, System.Windows.Media.Imaging.BitmapCacheOption.OnLoad);
+            System.Windows.Media.Imaging.BitmapFrame frame = d.Frames[0];
+            int o = 0;
+            try
+            {
+                System.Windows.Media.Imaging.BitmapMetadata meta = frame.Metadata as System.Windows.Media.Imaging.BitmapMetadata;
+                object v = meta == null ? null : meta.GetQuery("System.Photo.Orientation");
+                if (v is ushort) o = (ushort)v;
+            }
+            catch (Exception) { }
+            System.Windows.Media.Imaging.PngBitmapEncoder e = new System.Windows.Media.Imaging.PngBitmapEncoder();
+            e.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(frame));
+            using (MemoryStream m = new MemoryStream())
+            {
+                e.Save(m);
+                m.Position = 0;
+                Bitmap b;
+                using (Image i = Image.FromStream(m)) b = new Bitmap(i);
+                Turn(b, o);
+                return b;
+            }
         }
     }
     // JPG and PDF have no see-through parts, so those go white.
@@ -409,22 +719,25 @@ static class Converter
             return m.ToArray();
         }
     }
-    public static string ToJpg(ShelfItem i)
+    static void Save(Bitmap b, string file)
     {
-        string o = Shelf.Unique(Folder(i), Stem(i), ".jpg");
-        using (Bitmap b = Load(i.Path)) using (Bitmap w = OnWhite(b, b.Width, b.Height)) File.WriteAllBytes(o, Jpeg(w, 92));
-        return o;
+        string e = System.IO.Path.GetExtension(file).ToLowerInvariant();
+        if (e == ".jpg") using (Bitmap w = OnWhite(b, b.Width, b.Height)) File.WriteAllBytes(file, Jpeg(w, 92));
+        else if (e == ".gif") b.Save(file, ImageFormat.Gif);
+        else if (e == ".bmp") using (Bitmap w = OnWhite(b, b.Width, b.Height)) w.Save(file, ImageFormat.Bmp);
+        else if (e == ".tiff") b.Save(file, ImageFormat.Tiff);
+        else b.Save(file, ImageFormat.Png);
     }
-    public static string ToPng(ShelfItem i)
+    public static string Picture(ShelfItem i, string ext)
     {
-        string o = Shelf.Unique(Folder(i), Stem(i), ".png");
-        using (Bitmap b = Load(i.Path)) b.Save(o, ImageFormat.Png);
+        string o = Out(i, ext);
+        using (Bitmap b = Load(i.Path)) Save(b, o);
         return o;
     }
     // Small enough for WhatsApp and email, still sharp on a phone.
     public static string Smaller(ShelfItem i)
     {
-        string o = Shelf.Unique(Folder(i), Stem(i) + " (smaller)", ".jpg");
+        string o = Out(i, " (smaller)", ".jpg");
         using (Bitmap b = Load(i.Path))
         {
             double k = Math.Min(1.0, 1600.0 / Math.Max(b.Width, b.Height));
@@ -433,26 +746,83 @@ static class Converter
         }
         return o;
     }
-
-    // ----- PDF -----
-    public static string ToPdf(ShelfItem i)
+    static string Keep(ShelfItem i) { string e = i.Ext; return e == ".jpg" || e == ".jpeg" || e == ".gif" || e == ".bmp" || e == ".tif" || e == ".tiff" ? (e == ".jpeg" ? ".jpg" : e == ".tif" ? ".tiff" : e) : ".png"; }
+    public static string Rotate(ShelfItem i)
     {
-        string o = Shelf.Unique(Folder(i), i.Text != null ? "Text" : Stem(i), ".pdf");
-        if (IsPicture(i)) { PicturesPdf(new List<ShelfItem> { i }, o); return o; }
-        string e = i.Ext;
-        if (Array.IndexOf(WordFiles, e) >= 0) WordPdf(i.Path, o);
-        else if (Array.IndexOf(ExcelFiles, e) >= 0) ExcelPdf(i.Path, o);
-        else SlidesPdf(i.Path, o);
-        if (!File.Exists(o)) throw new IOException("Office didn't make the PDF");
+        string o = Out(i, " (turned)", Keep(i));
+        using (Bitmap b = Load(i.Path)) { b.RotateFlip(RotateFlipType.Rotate90FlipNone); Save(b, o); }
         return o;
     }
+    // Cut to a square from the middle, for profile pictures.
+    public static string Square(ShelfItem i)
+    {
+        string o = Out(i, " (square)", Keep(i));
+        using (Bitmap b = Load(i.Path))
+        {
+            int s = Math.Min(b.Width, b.Height);
+            using (Bitmap c = b.Clone(new Rectangle((b.Width - s) / 2, (b.Height - s) / 2, s, s), b.PixelFormat)) Save(c, o);
+        }
+        return o;
+    }
+    // A Windows icon with the usual sizes.
+    public static string Ico(ShelfItem i)
+    {
+        string o = Out(i, ".ico");
+        int[] sizes = { 16, 24, 32, 48, 64, 128, 256 };
+        using (Bitmap src = Load(i.Path))
+        {
+            List<byte[]> pngs = new List<byte[]>();
+            foreach (int n in sizes)
+                using (Bitmap b = new Bitmap(n, n, PixelFormat.Format32bppArgb))
+                using (Graphics g = Graphics.FromImage(b))
+                using (MemoryStream m = new MemoryStream())
+                {
+                    g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                    g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                    double k = Math.Min((double)n / src.Width, (double)n / src.Height);
+                    int w = Math.Max(1, (int)(src.Width * k)), h = Math.Max(1, (int)(src.Height * k));
+                    g.DrawImage(src, (n - w) / 2, (n - h) / 2, w, h);
+                    b.Save(m, ImageFormat.Png);
+                    pngs.Add(m.ToArray());
+                }
+            using (BinaryWriter w = new BinaryWriter(File.Create(o)))
+            {
+                w.Write((short)0); w.Write((short)1); w.Write((short)sizes.Length);
+                int at = 6 + 16 * sizes.Length;
+                for (int k = 0; k < sizes.Length; k++)
+                {
+                    byte n = (byte)(sizes[k] == 256 ? 0 : sizes[k]);
+                    w.Write(n); w.Write(n); w.Write((short)0); w.Write((short)1); w.Write((short)32);
+                    w.Write(pngs[k].Length); w.Write(at);
+                    at += pngs[k].Length;
+                }
+                foreach (byte[] b in pngs) w.Write(b);
+            }
+        }
+        return o;
+    }
+    // WebP and AVIF are written by FFmpeg, from a clean PNG copy.
+    public static string ViaFfmpeg(ShelfItem i, string ext)
+    {
+        string o = Out(i, ext), png = Temp(".png");
+        try
+        {
+            using (Bitmap b = Load(i.Path)) b.Save(png, ImageFormat.Png);
+            string how = ext == ".webp" ? "-c:v libwebp -quality 85" : "-c:v libaom-av1 -still-picture 1 -crf 28 -cpu-used 6 -pix_fmt yuv420p";
+            Run.Exe(Tools.Path("ffmpeg"), "-hide_banner -loglevel error -y -i " + Run.Q(png) + " " + how + " " + Run.Q(o), null);
+        }
+        finally { Gone(png); }
+        return o;
+    }
+
+    // ----- PDF -----
+    public static string PicturePdf(ShelfItem i) { string o = Out(i, ".pdf"); PicturesPdf(new List<ShelfItem> { i }, o); return o; }
     public static string OnePdf(List<ShelfItem> pictures)
     {
-        string o = Shelf.Unique(Folder(pictures[0]), pictures.Count == 1 ? Stem(pictures[0]) : Stem(pictures[0]) + " and " + (pictures.Count - 1) + " more", ".pdf");
+        string o = Out(pictures[0], pictures.Count == 1 ? "" : " and " + (pictures.Count - 1) + " more", ".pdf");
         PicturesPdf(pictures, o);
         return o;
     }
-
     // A plain PDF with one picture per A4 page, turned to suit the picture.
     public static void PicturesPdf(List<ShelfItem> pictures, string path)
     {
@@ -499,76 +869,43 @@ static class Converter
             put(x.ToString());
         }
     }
-
-    // Office is driven without showing it, and closed again afterwards.
-    static object Call(object o, string name, params object[] args) { return o.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, o, args); }
-    static object Get(object o, string name) { return o.GetType().InvokeMember(name, BindingFlags.GetProperty, null, o, null); }
-    static void Set(object o, string name, object v) { try { o.GetType().InvokeMember(name, BindingFlags.SetProperty, null, o, new object[] { v }); } catch (Exception) { } }
-    static void Free(object o) { if (o != null) try { Marshal.FinalReleaseComObject(o); } catch (Exception) { } }
-    static void WordPdf(string file, string pdf)
+    // Each page becomes a picture, using the PDF reader built into Windows.
+    public static string PdfPictures(ShelfItem i, string ext)
     {
-        object app = null, docs = null, doc = null;
+        List<string> pages = WinPdf.Render(i.Path, Temp(""));
         try
         {
-            app = Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application"));
-            Set(app, "Visible", false);
-            Set(app, "DisplayAlerts", 0);
-            docs = Get(app, "Documents");
-            doc = Call(docs, "Open", file, false, true, false);
-            Call(doc, "ExportAsFixedFormat", pdf, 17);
-            Call(doc, "Close", false);
+            if (pages.Count == 1)
+            {
+                string o = Out(i, ext);
+                using (Bitmap b = LoadGdi(pages[0])) Save(b, o);
+                return o;
+            }
+            string dir = Shelf.Unique(Folder(i), Stem(i) + " pages", "");
+            Directory.CreateDirectory(dir);
+            for (int n = 0; n < pages.Count; n++)
+                using (Bitmap b = LoadGdi(pages[n])) Save(b, System.IO.Path.Combine(dir, "Page " + (n + 1) + ext));
+            return dir;
         }
-        finally
-        {
-            Free(doc); Free(docs);
-            if (app != null) try { Call(app, "Quit", false); } catch (Exception) { }
-            Free(app);
-        }
-    }
-    static void ExcelPdf(string file, string pdf)
-    {
-        object app = null, books = null, book = null;
-        try
-        {
-            app = Activator.CreateInstance(Type.GetTypeFromProgID("Excel.Application"));
-            Set(app, "Visible", false);
-            Set(app, "DisplayAlerts", false);
-            books = Get(app, "Workbooks");
-            book = Call(books, "Open", file, 0, true);
-            Call(book, "ExportAsFixedFormat", 0, pdf);
-            Call(book, "Close", false);
-        }
-        finally
-        {
-            Free(book); Free(books);
-            if (app != null) try { Call(app, "Quit"); } catch (Exception) { }
-            Free(app);
-        }
-    }
-    static void SlidesPdf(string file, string pdf)
-    {
-        object app = null, all = null, show = null;
-        try
-        {
-            app = Activator.CreateInstance(Type.GetTypeFromProgID("PowerPoint.Application"));
-            all = Get(app, "Presentations");
-            show = Call(all, "Open", file, -1, 0, 0);
-            Call(show, "SaveAs", pdf, 32);
-            Call(show, "Close");
-        }
-        finally
-        {
-            Free(show); Free(all);
-            if (app != null) try { Call(app, "Quit"); } catch (Exception) { }
-            Free(app);
-        }
+        finally { if (pages.Count > 0) Gone(System.IO.Path.GetDirectoryName(pages[0])); }
     }
 
-    // ----- zip -----
+    // ----- video and sound -----
+    const string Mp4 = "-c:v libx264 -preset veryfast -crf 21 -pix_fmt yuv420p -c:a aac -b:a 160k -movflags +faststart";
+    const string SmallMp4 = "-vf \"scale='min(1280,iw)':'min(1280,ih)':force_original_aspect_ratio=decrease:force_divisible_by=2\" -c:v libx264 -preset veryfast -crf 28 -pix_fmt yuv420p -c:a aac -b:a 128k -movflags +faststart";
+    public static string Media(ShelfItem i, string ext, string how) { return Media(i, ext, how, ""); }
+    public static string Media(ShelfItem i, string ext, string how, string extra)
+    {
+        string o = Out(i, extra, ext);
+        try { Run.Exe(Tools.Path("ffmpeg"), "-hide_banner -loglevel error -y -i " + Run.Q(i.Path) + " " + how + " " + Run.Q(o), null); }
+        catch (Exception) { Gone(o); throw; }
+        return o;
+    }
+
+    // ----- archives -----
     public static string Zip(List<ShelfItem> items)
     {
-        string name = items.Count == 1 ? items[0].Name : "Shelf files";
-        if (items.Count == 1 && !items[0].IsFolder) name = Stem(items[0]);
+        string name = items.Count == 1 ? (items[0].IsFolder ? items[0].Name : Stem(items[0])) : "Shelf files";
         string o = Shelf.Unique(Folder(items[0]), Shelf.Safe(name), ".zip");
         using (ZipArchive z = ZipFile.Open(o, ZipArchiveMode.Create))
             foreach (ShelfItem i in items)
@@ -583,6 +920,244 @@ static class Converter
                 else z.CreateEntryFromFile(i.Path, System.IO.Path.GetFileName(i.Path));
             }
         return o;
+    }
+    public static string SevenZip(List<ShelfItem> items)
+    {
+        string name = items.Count == 1 ? (items[0].IsFolder ? items[0].Name : Stem(items[0])) : "Shelf files";
+        string o = Shelf.Unique(Folder(items[0]), Shelf.Safe(name), ".7z");
+        StringBuilder a = new StringBuilder("a -t7z -mx=7 -y " + Run.Q(o));
+        foreach (ShelfItem i in items) a.Append(" ").Append(Run.Q(i.Path.TrimEnd('\\')));
+        Run.Exe(Tools.Path("7z"), a.ToString(), null);
+        return o;
+    }
+    // Into a new folder next to the archive, named after it.
+    public static string Extract(ShelfItem i)
+    {
+        string name = Stem(i);
+        if (name.EndsWith(".tar", StringComparison.OrdinalIgnoreCase)) name = name.Substring(0, name.Length - 4);
+        return ExtractTo(i, Shelf.Unique(Folder(i), name, ""));
+    }
+    static string ExtractTo(ShelfItem i, string dir)
+    {
+        if (i.Ext == ".zip" && !Tools.Has("7z")) ZipFile.ExtractToDirectory(i.Path, dir);
+        else
+        {
+            Run.Exe(Tools.Path("7z"), "x -y " + Run.Q("-o" + dir) + " " + Run.Q(i.Path), null);
+            // .tar.gz comes out as a .tar inside; open that too.
+            string[] inner = Directory.Exists(dir) ? Directory.GetFiles(dir) : new string[0];
+            if (inner.Length == 1 && Directory.GetDirectories(dir).Length == 0 && inner[0].EndsWith(".tar", StringComparison.OrdinalIgnoreCase))
+            {
+                Run.Exe(Tools.Path("7z"), "x -y " + Run.Q("-o" + dir) + " " + Run.Q(inner[0]), null);
+                File.Delete(inner[0]);
+            }
+        }
+        return dir;
+    }
+    public static string Rezip(ShelfItem i, string ext)
+    {
+        ShelfItem inside = new ShelfItem { Path = ExtractTo(i, Temp("")) };
+        try
+        {
+            string o = Shelf.Unique(Folder(i), Stem(i), ext);
+            if (ext == ".zip") ZipFile.CreateFromDirectory(inside.Path, o);
+            else Run.Exe(Tools.Path("7z"), "a -t7z -mx=7 -y " + Run.Q(o) + " " + Run.Q(System.IO.Path.Combine(inside.Path, "*")), null);
+            return o;
+        }
+        finally { Gone(inside.Path); }
+    }
+
+    // ----- e-books, web pages, Markdown and text -----
+    static string From(string ext)
+    {
+        switch (ext)
+        {
+            case ".md": case ".markdown": case ".txt": return "markdown";
+            case ".htm": case ".html": return "html";
+            case ".epub": return "epub";
+            case ".docx": return "docx";
+            case ".odt": return "odt";
+            case ".rtf": return "rtf";
+            default: return null;
+        }
+    }
+    public static string Book(ShelfItem i, string ext)
+    {
+        string src = i.Path, made = null;
+        string from = From(i.Ext);
+        if (from == null)   // old Word files go through Word first
+        {
+            made = Office.Word(new ShelfItem { Path = i.Path, Ours = true }, ".docx", Temp(".docx"));
+            src = made; from = "docx";
+        }
+        try
+        {
+            string title = Stem(i).Replace("\"", "'");
+            if (ext == ".pdf")
+            {
+                string docx = Temp(".docx");
+                try
+                {
+                    Run.Exe(Tools.Path("pandoc"), Run.Q(src) + " -f " + from + " -t docx -o " + Run.Q(docx), null);
+                    return Office.Word(new ShelfItem { Path = docx, Ours = true }, ".pdf", Out(i, ".pdf"));
+                }
+                finally { Gone(docx); }
+            }
+            string to = ext == ".epub" ? "epub" : ext == ".docx" ? "docx" : ext == ".html" ? "html" : ext == ".md" ? "gfm" : "plain";
+            string o = Out(i, ext);
+            Run.Exe(Tools.Path("pandoc"), Run.Q(src) + " -f " + from + " -t " + to + " --standalone --metadata title=" + Run.Q(title) + " -o " + Run.Q(o), System.IO.Path.GetDirectoryName(i.Path));
+            return o;
+        }
+        finally { if (made != null) Gone(made); }
+    }
+}
+
+// Word, Excel and PowerPoint are driven out of sight, and closed again afterwards.
+static class Office
+{
+    static object Call(object o, string name, params object[] args) { return o.GetType().InvokeMember(name, BindingFlags.InvokeMethod, null, o, args); }
+    static object Get(object o, string name) { return o.GetType().InvokeMember(name, BindingFlags.GetProperty, null, o, null); }
+    static void Set(object o, string name, object v) { try { o.GetType().InvokeMember(name, BindingFlags.SetProperty, null, o, new object[] { v }); } catch (Exception) { } }
+    static void Free(object o) { if (o != null) try { Marshal.FinalReleaseComObject(o); } catch (Exception) { } }
+    static readonly object M = System.Reflection.Missing.Value;
+
+    public static string Word(ShelfItem i, string ext) { return Word(i, ext, Converter.Out(i, ext)); }
+    public static string Word(ShelfItem i, string ext, string o)
+    {
+        object app = null, docs = null, doc = null;
+        try
+        {
+            app = Activator.CreateInstance(Type.GetTypeFromProgID("Word.Application"));
+            Set(app, "Visible", false);
+            Set(app, "DisplayAlerts", 0);
+            if (i.Ext == ".pdf")   // stop Word asking before it turns a PDF into a document
+                try
+                {
+                    string v = (string)Get(app, "Version");
+                    using (RegistryKey k = Registry.CurrentUser.CreateSubKey(@"Software\Microsoft\Office\" + v + @"\Word\Options")) k.SetValue("DisableConvertPdfWarning", 1);
+                }
+                catch (Exception) { }
+            docs = Get(app, "Documents");
+            doc = Call(docs, "Open", i.Path, false, true, false);
+            if (ext == ".pdf") Call(doc, "ExportAsFixedFormat", o, 17);
+            else
+            {
+                int f = ext == ".docx" ? 16 : ext == ".odt" ? 23 : ext == ".rtf" ? 6 : ext == ".html" ? 10 : 2;
+                Call(doc, "SaveAs2", o, f, M, M, false, M, M, M, M, M, M, 65001);
+            }
+            Call(doc, "Close", false);
+        }
+        finally
+        {
+            Free(doc); Free(docs);
+            if (app != null) try { Call(app, "Quit", false); } catch (Exception) { }
+            Free(app);
+        }
+        if (!File.Exists(o)) throw new IOException("Word didn't make the file");
+        return o;
+    }
+    public static string Excel(ShelfItem i, string ext)
+    {
+        string o = Converter.Out(i, ext);
+        object app = null, books = null, book = null;
+        try
+        {
+            app = Activator.CreateInstance(Type.GetTypeFromProgID("Excel.Application"));
+            Set(app, "Visible", false);
+            Set(app, "DisplayAlerts", false);
+            books = Get(app, "Workbooks");
+            book = Call(books, "Open", i.Path, 0, true);
+            if (ext == ".pdf") Call(book, "ExportAsFixedFormat", 0, o);
+            else
+            {
+                int f = ext == ".xlsx" ? 51 : ext == ".xls" ? 56 : ext == ".ods" ? 60 : 62;
+                try { Call(book, "SaveAs", o, f); }
+                catch (Exception) { if (f != 62) throw; Call(book, "SaveAs", o, 6); }   // older Excel: plain CSV
+            }
+            Call(book, "Close", false);
+        }
+        finally
+        {
+            Free(book); Free(books);
+            if (app != null) try { Call(app, "Quit"); } catch (Exception) { }
+            Free(app);
+        }
+        if (!File.Exists(o)) throw new IOException("Excel didn't make the file");
+        return o;
+    }
+    public static string Slides(ShelfItem i, string ext)
+    {
+        string o = ext == ".png" ? Shelf.Unique(Converter.Folder(i), Converter.Stem(i) + " slides", "") : Converter.Out(i, ext);
+        object app = null, all = null, show = null;
+        try
+        {
+            app = Activator.CreateInstance(Type.GetTypeFromProgID("PowerPoint.Application"));
+            all = Get(app, "Presentations");
+            show = Call(all, "Open", i.Path, -1, 0, 0);
+            int f = ext == ".pdf" ? 32 : ext == ".pptx" ? 24 : ext == ".odp" ? 35 : 18;
+            Call(show, "SaveAs", o, f);
+            Call(show, "Close");
+        }
+        finally
+        {
+            Free(show); Free(all);
+            if (app != null) try { Call(app, "Quit"); } catch (Exception) { }
+            Free(app);
+        }
+        if (!File.Exists(o) && !Directory.Exists(o)) throw new IOException("PowerPoint didn't make the file");
+        return o;
+    }
+}
+
+// The PDF reader that comes with Windows 10 and 11, reached without any extra files.
+static class WinPdf
+{
+    static Assembly rt;
+    static Type T(string n) { return Type.GetType(n + ", " + n.Substring(0, n.LastIndexOf('.')) + ", ContentType=WindowsRuntime", true); }
+    static MethodInfo Find(Type t, string name, string param, bool generic)
+    {
+        foreach (MethodInfo m in t.GetMethods())
+            if (m.Name == name && m.IsGenericMethod == generic && m.GetParameters().Length == 1 && m.GetParameters()[0].ParameterType.Name == param) return m;
+        throw new MissingMethodException(name);
+    }
+    static object Wait(object op, Type result)
+    {
+        Type ext = rt.GetType("System.WindowsRuntimeSystemExtensions");
+        if (result == null) { ((System.Threading.Tasks.Task)Find(ext, "AsTask", "IAsyncAction", false).Invoke(null, new object[] { op })).Wait(); return null; }
+        System.Threading.Tasks.Task t = (System.Threading.Tasks.Task)Find(ext, "AsTask", "IAsyncOperation`1", true).MakeGenericMethod(result).Invoke(null, new object[] { op });
+        t.Wait();
+        return t.GetType().GetProperty("Result").GetValue(t, null);
+    }
+    public static List<string> Render(string pdf, string folder)
+    {
+        if (rt == null) rt = Assembly.Load("System.Runtime.WindowsRuntime, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089");
+        Directory.CreateDirectory(folder);
+        Type sf = T("Windows.Storage.StorageFile"), pd = T("Windows.Data.Pdf.PdfDocument");
+        Type opt = T("Windows.Data.Pdf.PdfPageRenderOptions"), mem = T("Windows.Storage.Streams.InMemoryRandomAccessStream"), ras = T("Windows.Storage.Streams.IRandomAccessStream");
+        MethodInfo asStream = Find(rt.GetType("System.IO.WindowsRuntimeStreamExtensions"), "AsStream", "IRandomAccessStream", false);
+        object file = Wait(sf.GetMethod("GetFileFromPathAsync").Invoke(null, new object[] { System.IO.Path.GetFullPath(pdf) }), sf);
+        object doc;
+        try { doc = Wait(pd.GetMethod("LoadFromFileAsync", new Type[] { sf }).Invoke(null, new object[] { file }), pd); }
+        catch (Exception) { throw new IOException("This PDF couldn't be opened. It may be locked with a password."); }
+        uint count = (uint)pd.GetProperty("PageCount").GetValue(doc, null);
+        List<string> pages = new List<string>();
+        for (uint n = 0; n < count; n++)
+        {
+            object page = pd.GetMethod("GetPage").Invoke(doc, new object[] { n });
+            try
+            {
+                object size = page.GetType().GetProperty("Size").GetValue(page, null);
+                double w = (double)size.GetType().GetProperty("Width").GetValue(size, null);
+                object o = Activator.CreateInstance(opt);
+                opt.GetProperty("DestinationWidth").SetValue(o, (uint)Math.Min(4000, w * 200 / 72), null);   // about 200 dots per inch
+                object s = Activator.CreateInstance(mem);
+                Wait(page.GetType().GetMethod("RenderToStreamAsync", new Type[] { ras, opt }).Invoke(page, new object[] { s, o }), null);
+                string f = System.IO.Path.Combine(folder, "page" + (n + 1) + ".png");
+                using (Stream st = (Stream)asStream.Invoke(null, new object[] { s })) using (FileStream fs = File.Create(f)) { st.Position = 0; st.CopyTo(fs); }
+                pages.Add(f);
+            }
+            finally { IDisposable d = page as IDisposable; if (d != null) d.Dispose(); }
+        }
+        return pages;
     }
 }
 
@@ -1618,11 +2193,13 @@ static class Updates
 
 static class About
 {
-    public const string Version = "1.0.0", Website = "https://tq-marketing.co.uk";
+    public const string Version = "1.1.0", Website = "https://tq-marketing.co.uk";
     public const string Licences =
         "TQ Shelf\r\n(c) 2027 TQ Marketing\r\n\r\n" +
         "It includes these open-source parts:\r\n\r\n" +
         "DM Sans (font)\r\nCopyright 2014 The DM Sans Project Authors (https://github.com/googlefonts/dm-fonts)\r\nSIL Open Font License, Version 1.1: https://openfontlicense.org\r\n\r\n" +
+        "TQ Shelf fetches these free programs only when they are first needed, and does not change them:\r\n" +
+        "FFmpeg (https://ffmpeg.org), GNU GPL version 3, build by gyan.dev\r\n7-Zip (https://www.7-zip.org), GNU LGPL with unRAR restriction, by Igor Pavlov\r\nPandoc (https://pandoc.org), GNU GPL version 2 or later, by John MacFarlane\r\nTheir licences are saved with them in %LOCALAPPDATA%\\TQShelf\\Tools.\r\n\r\n" +
         "Fluent UI System Icons\r\nMIT License\r\nCopyright (c) 2020 Microsoft Corporation\r\n\r\n" +
         "Permission is hereby granted, free of charge, to any person obtaining a copy of this software and associated documentation files (the \"Software\"), to deal in the Software without restriction, including without limitation the rights to use, copy, modify, merge, publish, distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the Software is furnished to do so, subject to the following conditions:\r\n\r\n" +
         "The above copyright notice and this permission notice shall be included in all copies or substantial portions of the Software.\r\n\r\n" +
@@ -1768,6 +2345,7 @@ class ShelfForm : Form
     bool over, dragging, pressedButton;
     public string Status;
     public bool OpenedByShake;
+    public Action<List<ShelfItem>, Point> OpenWheel;
 
     enum Btn { Close, Clear, Convert }
 
@@ -2067,7 +2645,7 @@ class ShelfForm : Form
     {
         if (b == Btn.Close) Hide();
         else if (b == Btn.Clear) RemoveChosen();
-        else Menu(Chosen, new Point(r.Left, r.Bottom));
+        else if (OpenWheel != null) OpenWheel(Chosen, PointToScreen(new Point(r.X + r.Width / 2, r.Y + r.Height / 2)));
     }
     void RemoveChosen()
     {
@@ -2192,16 +2770,7 @@ class ShelfForm : Form
             if (!one.Ours) m.Add("Show in folder", Icons.Folder, delegate { Reveal(one); });
         }
         m.Add(items.Count == 1 ? "Copy" : "Copy all " + items.Count, Icons.Tabs, delegate { Copy(items); });
-        List<ShelfItem> pdf = items.FindAll(Converter.CanPdf), pics = items.FindAll(Converter.IsPicture);
-        List<ShelfItem> notJpg = pics.FindAll(delegate(ShelfItem i) { return i.Ext != ".jpg" && i.Ext != ".jpeg"; });
-        List<ShelfItem> notPng = pics.FindAll(delegate(ShelfItem i) { return i.Ext != ".png"; });
-        if (pdf.Count > 0 || pics.Count > 0) m.Items.Add(new ToolStripSeparator());
-        if (pdf.Count > 0) m.Add(pdf.Count == 1 ? "Save as PDF" : "Save each as PDF", Icons.File, delegate { Run(pdf, "PDF", Converter.ToPdf); });
-        if (pics.Count > 1) m.Add("All pictures in one PDF", Icons.File, delegate { RunOnce(pics, "PDF", Converter.OnePdf); });
-        if (notJpg.Count > 0) m.Add("Save as JPG", Icons.Screenshot, delegate { Run(notJpg, "JPG", Converter.ToJpg); });
-        if (notPng.Count > 0) m.Add("Save as PNG", Icons.Screenshot, delegate { Run(notPng, "PNG", Converter.ToPng); });
-        if (pics.Count > 0) m.Add("Make smaller for sending", Icons.Speed, delegate { Run(pics, "smaller picture", Converter.Smaller); });
-        m.Add(items.Count == 1 ? "Zip it" : "Zip them together", Icons.Folder, delegate { RunOnce(items, "zip", Converter.Zip); });
+        if (Converter.For(items).Count > 0) m.Add("Convert...", Icons.Swap, delegate { if (OpenWheel != null) OpenWheel(items, PointToScreen(at)); });
         m.Items.Add(new ToolStripSeparator());
         m.Add(items.Count == 1 ? "Remove from shelf" : "Remove " + items.Count + " from shelf", Icons.Remove, delegate { Shelf.Remove(items); if (Shelf.All.Count == 0) Hide(); else Fit(); });
         m.Closed += delegate { BeginInvoke((Action)m.Dispose); };
@@ -2209,53 +2778,61 @@ class ShelfForm : Form
     }
 
     // Converting happens in the background; new files appear on the shelf as they're made.
-    void Run(List<ShelfItem> items, string what, Func<ShelfItem, string> make)
-    {
-        Work(items, what, delegate(Action<int> step)
-        {
-            List<string> made = new List<string>();
-            for (int n = 0; n < items.Count; n++) { step(n); made.Add(make(items[n])); }
-            return made;
-        });
-    }
-    void RunOnce(List<ShelfItem> items, string what, Func<List<ShelfItem>, string> make)
-    {
-        Work(items, what, delegate(Action<int> step) { step(-1); return new List<string> { make(items) }; });
-    }
-    void Work(List<ShelfItem> items, string what, Func<Action<int>, List<string>> job)
+    int working;
+    public void Convert(Target t, List<ShelfItem> items)
     {
         foreach (ShelfItem i in items) i.Busy = true;
-        Status = "Making " + what + "...";
+        working++;
+        Status = "Making " + t.Label + "...";
         Invalidate();
-        Thread t = new Thread(delegate()
+        Thread th = new Thread(delegate()
         {
-            List<string> made = null;
-            string error = null;
-            try
+            List<string> made = new List<string>();
+            List<string> problems = new List<string>();
+            if (t.All != null)
             {
-                made = job(delegate(int n)
-                {
-                    if (items.Count > 1 && n >= 0) BeginInvoke((Action)delegate { Status = "Making " + what + " " + (n + 1) + " of " + items.Count + "..."; Invalidate(); });
-                });
+                try { made.Add(t.All(items)); } catch (OperationCanceledException) { } catch (Exception x) { problems.Add(Reason(x)); }
             }
-            catch (Exception x) { error = x.Message; }
+            else
+                for (int n = 0; n < items.Count; n++)
+                {
+                    int k = n;
+                    if (items.Count > 1) Say("Making " + t.Label + " " + (k + 1) + " of " + items.Count + "...");
+                    try { made.Add(t.Each(items[k])); }
+                    catch (OperationCanceledException) { break; }
+                    catch (Exception x) { problems.Add(items[k].Name + ": " + Reason(x)); }
+                }
             BeginInvoke((Action)delegate
             {
                 foreach (ShelfItem i in items) i.Busy = false;
-                Status = null;
-                if (made != null)
+                working--;
+                if (working == 0) Status = null;
+                if (made.Count > 0)
                 {
                     foreach (ShelfItem i in Shelf.All) i.Selected = false;
                     foreach (string f in made) { ShelfItem a = Shelf.AddFile(f, false); if (a != null) a.Selected = true; }
                     scroll = MaxScrollAfterFit();
                 }
                 Fit();
-                if (error != null) Ask.Show(this, "Couldn't make the " + what, error, "OK", null);
+                if (problems.Count > 0)
+                {
+                    string list = string.Join("\r\n", problems.GetRange(0, Math.Min(5, problems.Count)).ToArray());
+                    Ask.Show(this, made.Count > 0 ? "Some didn't convert" : "Couldn't make the " + t.Label, list, "OK", null);
+                }
             });
         });
-        t.IsBackground = true;
-        t.SetApartmentState(ApartmentState.STA);   // Office needs this
-        t.Start();
+        th.IsBackground = true;
+        th.SetApartmentState(ApartmentState.STA);   // Office needs this
+        th.Start();
+    }
+    public void Say(string s) { try { BeginInvoke((Action)delegate { Status = s; Invalidate(); }); } catch (Exception) { } }
+    static string Reason(Exception x)
+    {
+        while (x.InnerException != null && (x is TargetInvocationException || x is AggregateException)) x = x.InnerException;
+        if (x is COMException) return "Office couldn't open it. Close the file if it's open, then try again.";
+        if (x is WebException) return "Couldn't download what's needed. Check the internet connection and try again.";
+        if (x is OutOfMemoryException || x is ArgumentException) return "It doesn't look like a file of this type, or it's damaged.";
+        return x.Message;
     }
 
     protected override void OnFormClosing(FormClosingEventArgs e)
@@ -2265,11 +2842,271 @@ class ShelfForm : Form
     }
 }
 
+static class Layered
+{
+    [StructLayout(LayoutKind.Sequential)] public struct POINT { public int x, y; }
+    [StructLayout(LayoutKind.Sequential)] public struct SZ { public int cx, cy; }
+    [StructLayout(LayoutKind.Sequential, Pack = 1)] public struct BLEND { public byte Op, Flags, Alpha, Format; }
+    [DllImport("user32.dll", SetLastError = true)]
+    public static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dst, ref POINT pos, ref SZ size, IntPtr src, ref POINT at, int key, ref BLEND blend, int flags);
+    [DllImport("user32.dll")] public static extern IntPtr GetDC(IntPtr h);
+    [DllImport("user32.dll")] public static extern int ReleaseDC(IntPtr h, IntPtr dc);
+    [DllImport("gdi32.dll")] public static extern IntPtr CreateCompatibleDC(IntPtr dc);
+    [DllImport("gdi32.dll")] public static extern bool DeleteDC(IntPtr dc);
+    [DllImport("gdi32.dll")] public static extern IntPtr SelectObject(IntPtr dc, IntPtr o);
+    [DllImport("user32.dll")] public static extern short GetAsyncKeyState(int key);
+
+    // Puts a picture with soft, see-through edges on screen.
+    public static void Show(Form f, Bitmap b)
+    {
+        IntPtr screen = GetDC(IntPtr.Zero), mem = CreateCompatibleDC(screen), bmp = IntPtr.Zero, old = IntPtr.Zero;
+        try
+        {
+            bmp = b.GetHbitmap(Color.FromArgb(0));
+            old = SelectObject(mem, bmp);
+            POINT pos; pos.x = f.Left; pos.y = f.Top;
+            SZ size; size.cx = b.Width; size.cy = b.Height;
+            POINT at; at.x = 0; at.y = 0;
+            BLEND bl; bl.Op = 0; bl.Flags = 0; bl.Alpha = 255; bl.Format = 1;
+            UpdateLayeredWindow(f.Handle, screen, ref pos, ref size, mem, ref at, 0, ref bl, 2);
+        }
+        finally
+        {
+            ReleaseDC(IntPtr.Zero, screen);
+            if (bmp != IntPtr.Zero) { SelectObject(mem, old); Native.DeleteObject(bmp); }
+            DeleteDC(mem);
+        }
+    }
+}
+
+// The format wheel: drop a file on a slice, or click one. Opens at the pointer.
+class WheelForm : Form
+{
+    const int R = 150, Hole = 56, Per = 8;
+    static readonly Font label = Ui.Font(13, true), note = Ui.Font(12, false), title = Ui.Font(14, true);
+    readonly System.Windows.Forms.Timer flip = new System.Windows.Forms.Timer();
+    List<ShelfItem> items = new List<ShelfItem>();
+    List<Target> all = new List<Target>();
+    int page, hover = -1, flipFor = -1;
+    bool dropMode;
+    public bool Dragging;                  // a file is being dragged over the screen and may come here
+    public Action<Target, List<ShelfItem>> Chosen;
+
+    public WheelForm()
+    {
+        Text = "TQ Shelf wheel";
+        AccessibleName = "Convert to";
+        FormBorderStyle = FormBorderStyle.None;
+        StartPosition = FormStartPosition.Manual;
+        ShowInTaskbar = false;
+        TopMost = true;
+        AllowDrop = true;
+        KeyPreview = true;
+        int d = Ui.S(2 * R + 24);
+        Size = new Size(d, d);
+        flip.Interval = 600;
+        flip.Tick += delegate { flip.Stop(); if (hover == flipFor && IsMore(hover)) { page++; if (page * (Per - 1) >= all.Count) page = 0; hover = -1; Draw(); } };
+    }
+    protected override bool ShowWithoutActivation { get { return true; } }
+    protected override CreateParams CreateParams
+    {
+        get
+        {
+            CreateParams p = base.CreateParams;
+            p.ExStyle |= 0x80000 | 0x80 | 0x8;   // layered, no Alt+Tab, topmost
+            return p;
+        }
+    }
+
+    // Opened while something is dragged from File Explorer: waits to see what it is.
+    public void OpenForDrag(Point at)
+    {
+        dropMode = true; Dragging = true;
+        items.Clear(); all.Clear(); page = 0; hover = -1;
+        Place(at);
+        Draw();
+        if (!Visible) Show();
+    }
+    // Opened from the shelf: click a slice.
+    public void OpenFor(List<ShelfItem> what, Point at)
+    {
+        dropMode = false; Dragging = false;
+        items = new List<ShelfItem>(what);
+        all = Converter.For(items);
+        page = 0; hover = -1;
+        Place(at);
+        Draw();
+        if (!Visible) Show();
+        Activate();
+    }
+    void Place(Point at)
+    {
+        Rectangle a = Screen.FromPoint(at).WorkingArea;
+        Location = new Point(Math.Max(a.Left, Math.Min(at.X - Width / 2, a.Right - Width)), Math.Max(a.Top, Math.Min(at.Y - Height / 2, a.Bottom - Height)));
+    }
+    public void Close2() { flip.Stop(); Dragging = false; if (Visible) Hide(); }
+    protected override void OnDeactivate(EventArgs e) { base.OnDeactivate(e); if (!dropMode) Close2(); }
+    protected override void OnKeyDown(KeyEventArgs e) { base.OnKeyDown(e); if (e.KeyCode == Keys.Escape) Close2(); }
+
+    List<Target> Shown
+    {
+        get
+        {
+            if (all.Count <= Per) return all;
+            List<Target> s = all.GetRange(page * (Per - 1), Math.Min(Per - 1, all.Count - page * (Per - 1)));
+            s.Add(null);   // "More"
+            return s;
+        }
+    }
+    bool IsMore(int n) { List<Target> s = Shown; return n >= 0 && n < s.Count && s[n] == null; }
+    PointF Centre { get { return new PointF(Width / 2f, Height / 2f); } }
+    // -1 outside, -2 the middle, otherwise the slice number.
+    int Hit(Point p)
+    {
+        float dx = p.X - Centre.X, dy = p.Y - Centre.Y, r = (float)Math.Sqrt(dx * dx + dy * dy);
+        if (r < Ui.S(Hole)) return -2;
+        int n = Shown.Count;
+        if (r > Ui.S(R) || n == 0) return -1;
+        double a = Math.Atan2(dy, dx) * 180 / Math.PI + 90 + 180.0 / n;   // 0 at the top
+        a = (a % 360 + 360) % 360;
+        return Math.Min(n - 1, (int)(a / (360.0 / n)));
+    }
+    void SetHover(int h)
+    {
+        if (h == hover) return;
+        hover = h;
+        if (IsMore(h) && dropMode) { flipFor = h; flip.Stop(); flip.Start(); }
+        Draw();
+    }
+
+    void Draw()
+    {
+        if (!IsHandleCreated) CreateHandle();
+        using (Bitmap b = new Bitmap(Width, Height, PixelFormat.Format32bppArgb))
+        {
+            using (Graphics g = Graphics.FromImage(b))
+            {
+                Ui.Smooth(g);
+                g.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAlias;
+                PointF c = Centre;
+                float ro = Ui.S(R), ri = Ui.S(Hole) + Ui.S(6);
+                List<Target> s = Shown;
+                int n = s.Count;
+                // soft shadow
+                for (int k = 6; k > 0; k--)
+                    using (SolidBrush sh = new SolidBrush(Color.FromArgb(10, 0, 0, 0))) g.FillEllipse(sh, c.X - ro - k, c.Y - ro - k + Ui.S(3), 2 * (ro + k), 2 * (ro + k));
+                if (n == 0)
+                {
+                    using (SolidBrush bg = new SolidBrush(Color.FromArgb(235, Ui.Card))) g.FillEllipse(bg, c.X - ro, c.Y - ro, 2 * ro, 2 * ro);
+                    using (Pen p = new Pen(Ui.Border, Ui.Scale)) g.DrawEllipse(p, c.X - ro, c.Y - ro, 2 * ro, 2 * ro);
+                }
+                float step = 360f / Math.Max(1, n), gap = n > 1 ? 1.6f : 0;
+                for (int i = 0; i < n; i++)
+                {
+                    float a0 = -90 - step / 2 + i * step + gap / 2, sweep = step - gap;
+                    using (GraphicsPath p = new GraphicsPath())
+                    {
+                        p.AddArc(c.X - ro, c.Y - ro, 2 * ro, 2 * ro, a0, sweep);
+                        p.AddArc(c.X - ri, c.Y - ri, 2 * ri, 2 * ri, a0 + sweep, -sweep);
+                        p.CloseFigure();
+                        bool on = i == hover;
+                        using (SolidBrush f = new SolidBrush(on ? Ui.Solid : Color.FromArgb(240, Ui.Card))) g.FillPath(f, p);
+                        using (Pen e = new Pen(on ? Ui.Solid : Ui.Border, Ui.Scale)) g.DrawPath(e, p);
+                    }
+                    double mid = (a0 + sweep / 2) * Math.PI / 180;
+                    float rm = (ro + ri) / 2, x = c.X + (float)Math.Cos(mid) * rm, y = c.Y + (float)Math.Sin(mid) * rm;
+                    Target t = s[i];
+                    Color ink = i == hover ? Ui.OnAccent : Ui.Text;
+                    Icons.Draw(g, t == null ? Icons.Add : t.Icon, i == hover ? Ui.OnAccent : Ui.Accent, x, y - Ui.S(10), Ui.S(20));
+                    string text = t == null ? "More" : t.Label;
+                    Say(g, text, label, ink, new RectangleF(x - Ui.S(46), y + Ui.S(2), Ui.S(92), Ui.S(20)));
+                }
+                // the middle
+                float rh = Ui.S(Hole);
+                using (SolidBrush m = new SolidBrush(Color.FromArgb(245, hover == -2 ? Ui.Hover : Ui.Back))) g.FillEllipse(m, c.X - rh, c.Y - rh, 2 * rh, 2 * rh);
+                using (Pen e = new Pen(Ui.Border, Ui.Scale)) g.DrawEllipse(e, c.X - rh, c.Y - rh, 2 * rh, 2 * rh);
+                string top, bottom;
+                if (n == 0 && dropMode) { top = "Bring it here"; bottom = "to convert"; }
+                else if (n == 0) { top = "Nothing"; bottom = "to convert"; }
+                else if (hover == -2) { top = "Cancel"; bottom = ""; }
+                else if (hover >= 0 && s[hover] != null) { top = s[hover].Label; bottom = items.Count == 1 ? "1 file" : items.Count + " files"; }
+                else { top = dropMode ? "Drop on" : "Pick a"; bottom = dropMode ? "a format" : "format"; }
+                Say(g, top, title, Ui.Text, new RectangleF(c.X - rh + Ui.S(4), c.Y - Ui.S(21), 2 * rh - Ui.S(8), Ui.S(21)));
+                Say(g, bottom, note, Ui.Muted, new RectangleF(c.X - rh + Ui.S(4), c.Y + Ui.S(1), 2 * rh - Ui.S(8), Ui.S(18)));
+            }
+            Layered.Show(this, b);
+        }
+    }
+    // Drawn with GDI+ so the letters keep their soft edges on the see-through window.
+    static void Say(Graphics g, string text, Font f, Color c, RectangleF r)
+    {
+        using (StringFormat sf = new StringFormat(StringFormatFlags.NoWrap))
+        using (SolidBrush b = new SolidBrush(c))
+        {
+            sf.Alignment = StringAlignment.Center;
+            sf.LineAlignment = StringAlignment.Center;
+            sf.Trimming = StringTrimming.EllipsisCharacter;
+            g.DrawString(text, f, b, r, sf);
+        }
+    }
+
+    // ----- clicking -----
+    protected override void OnMouseMove(MouseEventArgs e) { base.OnMouseMove(e); if (!dropMode) SetHover(Hit(e.Location)); }
+    protected override void OnMouseLeave(EventArgs e) { base.OnMouseLeave(e); if (!dropMode) SetHover(-1); }
+    protected override void OnMouseUp(MouseEventArgs e)
+    {
+        base.OnMouseUp(e);
+        if (dropMode) return;
+        int h = Hit(e.Location);
+        if (h == -2 || h == -1 || e.Button != MouseButtons.Left) { Close2(); return; }
+        Pick(h);
+    }
+    void Pick(int h)
+    {
+        List<Target> s = Shown;
+        if (h < 0 || h >= s.Count) return;
+        if (s[h] == null) { page++; if (page * (Per - 1) >= all.Count) page = 0; hover = -1; Draw(); return; }
+        Target t = s[h];
+        List<ShelfItem> what = items;
+        Close2();
+        if (Chosen != null) Chosen(t, what);
+    }
+
+    // ----- dropping -----
+    protected override void OnDragEnter(DragEventArgs e)
+    {
+        base.OnDragEnter(e);
+        string[] files = e.Data.GetDataPresent(DataFormats.FileDrop) ? e.Data.GetData(DataFormats.FileDrop) as string[] : null;
+        if (files == null || files.Length == 0) { e.Effect = DragDropEffects.None; return; }
+        dropMode = true;
+        items = new List<ShelfItem>();
+        foreach (string f in files) items.Add(new ShelfItem { Path = f });
+        all = Converter.For(items);
+        page = 0;
+        DragOver2(e);
+        Draw();
+    }
+    protected override void OnDragOver(DragEventArgs e) { base.OnDragOver(e); DragOver2(e); }
+    void DragOver2(DragEventArgs e)
+    {
+        int h = Hit(PointToClient(new Point(e.X, e.Y)));
+        SetHover(h);
+        e.Effect = h >= 0 && !IsMore(h) ? ((e.AllowedEffect & DragDropEffects.Copy) != 0 ? DragDropEffects.Copy : DragDropEffects.Link) : DragDropEffects.None;
+    }
+    protected override void OnDragLeave(EventArgs e) { base.OnDragLeave(e); SetHover(-1); }
+    protected override void OnDragDrop(DragEventArgs e)
+    {
+        base.OnDragDrop(e);
+        int h = Hit(PointToClient(new Point(e.X, e.Y)));
+        if (h >= 0 && !IsMore(h)) Pick(h); else Close2();
+    }
+}
+
 static class Settings
 {
     const string Key = @"Software\TQShelf";
     const string RunKey = @"Software\Microsoft\Windows\CurrentVersion\Run";
-    public static bool Shake = true, DragOnly = true, Hotkey = true, RemoveAfter;
+    public static bool Shake = true, DragOnly = true, Hotkey = true, RemoveAfter, Wheel = true;
     public static int Sensitivity = 5, WindowW = 780, WindowH = 600;
 
     public static void Load()
@@ -2281,6 +3118,7 @@ static class Settings
             DragOnly = Read(k, "DragOnly", 1, 0, 1) == 1;
             Hotkey = Read(k, "Hotkey", 1, 0, 1) == 1;
             RemoveAfter = Read(k, "RemoveAfter", 0, 0, 1) == 1;
+            Wheel = Read(k, "Wheel", 1, 0, 1) == 1;
             Sensitivity = Read(k, "Sensitivity", 5, 1, 10);
             WindowW = Read(k, "AppW", 780, 400, 4000);
             WindowH = Read(k, "AppH", 600, 420, 4000);
@@ -2299,12 +3137,13 @@ static class Settings
             k.SetValue("DragOnly", DragOnly ? 1 : 0);
             k.SetValue("Hotkey", Hotkey ? 1 : 0);
             k.SetValue("RemoveAfter", RemoveAfter ? 1 : 0);
+            k.SetValue("Wheel", Wheel ? 1 : 0);
             k.SetValue("Sensitivity", Sensitivity);
             k.SetValue("AppW", WindowW);
             k.SetValue("AppH", WindowH);
         }
     }
-    public static void Defaults() { Shake = true; DragOnly = true; Hotkey = true; RemoveAfter = false; Sensitivity = 5; }
+    public static void Defaults() { Shake = true; DragOnly = true; Hotkey = true; RemoveAfter = false; Wheel = true; Sensitivity = 5; }
     public static bool AutoStart
     {
         get { using (RegistryKey k = Registry.CurrentUser.OpenSubKey(RunKey)) return k != null && k.GetValue("TQShelf") != null; }
@@ -2386,7 +3225,7 @@ class SettingsForm : Form
     readonly Action refresh;
     public void ShowUpdateStatus() { refresh(); }
     readonly Tween intro;
-    readonly Toggle shake, dragOnly, hotkey, removeAfter;
+    readonly Toggle shake, dragOnly, hotkey, removeAfter, wheel;
     readonly Slider strength;
     PageView current;
     int restTop;
@@ -2406,6 +3245,7 @@ class SettingsForm : Form
         dragOnly = new Toggle(Icons.File, "Only when dragging something", Settings.DragOnly);
         hotkey = new Toggle(Icons.Keyboard, "Ctrl + Alt + S opens the shelf", Settings.Hotkey);
         removeAfter = new Toggle(Icons.Remove, "Take things off the shelf once dragged out", Settings.RemoveAfter);
+        wheel = new Toggle(Icons.Swap, "Hold Ctrl while dragging a file to open the wheel", Settings.Wheel);
         Toggle auto = new Toggle(Icons.Rocket, "Start with Windows", Settings.AutoStart);
         ActionRow open = new ActionRow(Icons.Open, "Show the shelf now"), clear = new ActionRow(Icons.Remove, "Empty the shelf"),
             reset = new ActionRow(Icons.Reset, "Put settings back to normal"), remove = new ActionRow(Icons.Remove, "Uninstall TQ Shelf"),
@@ -2417,6 +3257,7 @@ class SettingsForm : Form
         dragOnly.CheckedChanged += delegate { Settings.DragOnly = dragOnly.Checked; save(); };
         hotkey.CheckedChanged += delegate { Settings.Hotkey = hotkey.Checked; save(); };
         removeAfter.CheckedChanged += delegate { Settings.RemoveAfter = removeAfter.Checked; save(); };
+        wheel.CheckedChanged += delegate { Settings.Wheel = wheel.Checked; save(); };
         auto.CheckedChanged += delegate { Settings.AutoStart = auto.Checked; };
         open.Click += delegate { if (ShowShelf != null) ShowShelf(); };
         clear.Click += delegate
@@ -2429,7 +3270,7 @@ class SettingsForm : Form
             if (!Ask.Show(this, "Put settings back to normal?", "The shake, sensitivity and shortcut go back to how they were at the start. What's on the shelf stays.", "Reset", "Cancel")) return;
             Settings.Defaults();
             shake.Checked = Settings.Shake; dragOnly.Checked = Settings.DragOnly; hotkey.Checked = Settings.Hotkey;
-            removeAfter.Checked = Settings.RemoveAfter; strength.Value = Settings.Sensitivity;
+            removeAfter.Checked = Settings.RemoveAfter; strength.Value = Settings.Sensitivity; wheel.Checked = Settings.Wheel;
             save();
         };
         remove.Click += delegate { Run(Application.ExecutablePath, "/uninstall"); };
@@ -2445,21 +3286,36 @@ class SettingsForm : Form
                 new InfoRow(Icons.Swipe, "Shake while dragging", "Opens the shelf"),
                 new InfoRow(Icons.Add, "Drop things on it", "Files, pictures, text, links"),
                 new InfoRow(Icons.Open, "Drag them out", "Into a folder, email or chat"),
-                new InfoRow(Icons.Swap, "Right-click an item", "Convert, zip, copy or remove"),
+                new InfoRow(Icons.Swap, "Ctrl + drag any file", "Opens the format wheel"),
+                new InfoRow(Icons.Tabs, "Right-click an item", "Convert, copy or remove"),
                 new InfoRow(Icons.Folder, "Right-click a file in Explorer", "Send to > TQ Shelf")),
-            Titled("Opening the shelf", shake, strength, dragOnly, hotkey, open)));
+            Titled("Opening the shelf", shake, strength, dragOnly, hotkey, open),
+            Titled("Converting", wheel)));
+        ActionRow tools = new ActionRow(Icons.Remove, "Remove downloaded helpers");
+        tools.Click += delegate
+        {
+            if (!Ask.Show(this, "Remove the helpers?", "FFmpeg, 7-Zip and Pandoc are deleted from TQ Shelf's folder. They're fetched again the next time they're needed.", "Remove", "Cancel")) return;
+            try { if (Directory.Exists(Tools.Dir)) Directory.Delete(Tools.Dir, true); } catch (Exception) { }
+        };
         Add(new PageView(Icons.Swap, "Converting",
-            new Note("Right-click anything on the shelf to convert it. The new file appears on the shelf and is saved next to the original, or in Downloads for things dropped straight onto the shelf. Nothing extra needs installing.", 14, false, true),
+            new Note("Hold Ctrl while you drag a file in File Explorer and the format wheel opens at the pointer: drop the file on a format. On the shelf, right-click something and choose Convert, or use the \u21C4 button. The new file is saved next to the original, or in Downloads for things dropped straight onto the shelf.", 14, false, true),
             Titled("Pictures",
-                new InfoRow(Icons.Screenshot, "PNG, JPG, BMP, GIF, TIFF", "PDF, JPG or PNG"),
-                new InfoRow(Icons.Speed, "Make smaller for sending", "For WhatsApp and email"),
+                new InfoRow(Icons.Screenshot, "JPG, PNG, WebP, HEIC, AVIF, GIF...", "To PDF, JPG, PNG, WebP, AVIF, icon"),
+                new InfoRow(Icons.Speed, "Smaller, turned or square", "For WhatsApp, email and profiles"),
                 new InfoRow(Icons.File, "Several pictures", "All in one PDF")),
-            Titled("Documents, using your Microsoft Office",
-                new InfoRow(Icons.File, "Word and text files", Converter.HasWord ? "PDF" : "Needs Microsoft Word"),
-                new InfoRow(Icons.File, "Excel and CSV files", Converter.HasExcel ? "PDF" : "Needs Microsoft Excel"),
-                new InfoRow(Icons.File, "PowerPoint files", Converter.HasPowerPoint ? "PDF" : "Needs Microsoft PowerPoint")),
-            Titled("Anything",
-                new InfoRow(Icons.Folder, "Files and folders", "Zip into one file"))));
+            Titled("Documents",
+                new InfoRow(Icons.File, "PDF", "Pictures of each page, or Word"),
+                new InfoRow(Icons.File, "Word, Excel, PowerPoint", Converter.HasWord || Converter.HasExcel ? "PDF and other Office formats" : "Needs Microsoft Office"),
+                new InfoRow(Icons.File, "E-books, web pages, Markdown", "EPUB, Word, PDF, HTML, text")),
+            Titled("Video, sound and archives",
+                new InfoRow(Icons.Video, "Videos", "MP4, smaller for WhatsApp, GIF, MP3"),
+                new InfoRow(Icons.Speaker, "Sound", "MP3, M4A, WAV, FLAC, OGG, Opus"),
+                new InfoRow(Icons.Folder, "ZIP, 7Z, RAR and more", "Unzip, or zip files and folders")),
+            Titled("Free helpers, fetched the first time they're needed",
+                new InfoRow(Icons.Video, "FFmpeg, for video, sound, WebP and AVIF", Tools.Has("ffmpeg") ? "Ready" : "About 120 MB"),
+                new InfoRow(Icons.Folder, "7-Zip, for 7Z, RAR and other archives", Tools.Has("7z") ? "Ready" : "About 2 MB"),
+                new InfoRow(Icons.File, "Pandoc, for e-books and web pages", Tools.Has("pandoc") ? "Ready" : "About 40 MB"),
+                tools)));
         Add(new PageView(Icons.Settings, "Settings",
             Titled("General", auto, removeAfter),
             Titled("Reset and remove", clear, reset, remove)));
@@ -2469,7 +3325,8 @@ class SettingsForm : Form
             Titled("What's new",
                 new InfoRow(Icons.Sparkle, "First version", ""),
                 new InfoRow(Icons.Swipe, "Shake to open, drag in and out", ""),
-                new InfoRow(Icons.Swap, "Converts pictures and Office files", "")),
+                new InfoRow(Icons.Swap, "Format wheel: Ctrl + drag a file", ""),
+                new InfoRow(Icons.Video, "Pictures, PDFs, Office, video, sound, archives, e-books", "")),
             Titled("Updates", update),
             Titled("More", site, licences),
             new Note("\u00A9 2027 TQ Marketing", 12, false, true)));
@@ -2595,6 +3452,8 @@ class ShakeWatch
     public Action<Point> Shaken;
     public Action<Point> Released;
     public Func<Point, bool> Ignore;
+    public Action<Point> CtrlDrag;
+    bool ctrlFired;
 
     public ShakeWatch() { proc = Hook; }
     public void Start()
@@ -2615,7 +3474,7 @@ class ShakeWatch
             try
             {
                 int msg = w.ToInt32(), x = Marshal.ReadInt32(l), y = Marshal.ReadInt32(l, 4);
-                if (msg == 0x201) { down = true; dragging = false; downAt = new Point(x, y); Reset(x); }
+                if (msg == 0x201) { down = true; dragging = false; ctrlFired = false; downAt = new Point(x, y); Reset(x); }
                 else if (msg == 0x202) { down = false; dragging = false; if (Released != null) Released(new Point(x, y)); }
                 else if (msg == 0x200) Move(x, y);
             }
@@ -2626,6 +3485,13 @@ class ShakeWatch
     void Reset(int x) { turns.Clear(); travel = 0; dir = 0; lastX = x; }
     void Move(int x, int y)
     {
+        if (down && !ctrlFired && Settings.Wheel && (Layered.GetAsyncKeyState(0x11) & 0x8000) != 0
+            && (Math.Abs(x - downAt.X) > Ui.S(14) || Math.Abs(y - downAt.Y) > Ui.S(14)))
+        {
+            ctrlFired = true;
+            if (CtrlDrag != null && (Ignore == null || !Ignore(downAt))) CtrlDrag(new Point(x, y));
+            return;
+        }
         if (!Settings.Shake) return;
         if (Settings.DragOnly)
         {
@@ -2656,6 +3522,7 @@ class ShakeWatch
             Point p = new Point(x, y);
             turns.Clear();
             if (Ignore != null && Ignore(p)) return;
+            if (ctrlFired) return;
             lastShake = now;
             if (Shaken != null) Shaken(p);
         }
@@ -2669,6 +3536,7 @@ class App : NativeWindow
     readonly SettingsForm window = new SettingsForm();
     readonly ShelfForm shelf = new ShelfForm();
     readonly ShakeWatch shake = new ShakeWatch();
+    readonly WheelForm wheel = new WheelForm();
     bool hotkeyOn;
 
     static string Incoming { get { return Path.Combine(Shelf.Dir, "incoming.txt"); } }
@@ -2781,8 +3649,31 @@ class App : NativeWindow
         Shelf.Changed = delegate { Post(shelf.Refresh2); };
 
         shake.Shaken = delegate(Point p) { Post(delegate { shelf.ShowAt(p, true); }); };
-        shake.Released = delegate(Point p) { Post(delegate { shelf.Released(p); }); };
-        shake.Ignore = delegate(Point p) { return shelf.Visible; };
+        shake.Released = delegate(Point p)
+        {
+            Post(delegate
+            {
+                shelf.Released(p);
+                // Let a drop on the wheel finish first, then tidy it away.
+                if (wheel.Dragging) { System.Windows.Forms.Timer t = new System.Windows.Forms.Timer(); t.Interval = 400; t.Tick += delegate { t.Stop(); t.Dispose(); if (wheel.Dragging) wheel.Close2(); }; t.Start(); }
+            });
+        };
+        shake.Ignore = delegate(Point p) { return (shelf.Visible && shelf.Bounds.Contains(p)) || (wheel.Visible && wheel.Bounds.Contains(p)); };
+        shake.CtrlDrag = delegate(Point p) { Post(delegate { wheel.OpenForDrag(p); }); };
+        wheel.Chosen = delegate(Target t, List<ShelfItem> items)
+        {
+            // Things converted straight from File Explorer show up on the shelf when they're ready.
+            if (!shelf.Visible) shelf.ShowAt(Cursor.Position, false);
+            shelf.Convert(t, items);
+        };
+        shelf.OpenWheel = delegate(List<ShelfItem> items, Point p) { wheel.OpenFor(items, p); };
+        Tools.Ask = delegate(string title, string text)
+        {
+            bool yes = false;
+            ui.Invoke((Action)delegate { yes = Ask.Show(shelf.Visible ? (Form)shelf : window, title, text, "Get it", "Not now"); });
+            return yes;
+        };
+        Tools.Status = shelf.Say;
 
         FlyMenu menu = new FlyMenu();
         menu.Add("Show the shelf", Icons.Open, delegate { shelf.ShowAt(Cursor.Position, false); });
@@ -2814,7 +3705,7 @@ class App : NativeWindow
 
     void Apply()
     {
-        if (Settings.Shake) shake.Start(); else shake.Stop();
+        if (Settings.Shake || Settings.Wheel) shake.Start(); else shake.Stop();
         if (Settings.Hotkey && !hotkeyOn) hotkeyOn = Native.RegisterHotKey(Handle, 1, 0x4003, 0x53);   // Ctrl+Alt+S
         else if (!Settings.Hotkey && hotkeyOn) { Native.UnregisterHotKey(Handle, 1); hotkeyOn = false; }
     }
@@ -2833,14 +3724,31 @@ class App : NativeWindow
     void Exit() { shake.Stop(); tray.Visible = false; Application.Exit(); }
 }
 
-// Used by the automatic build on GitHub to check that converting works, with no screen needed.
+// Used by the automatic build on GitHub to check that every kind of converting works, with no screen needed.
 static class SelfTest
 {
+    static StringBuilder log;
+    static bool ok;
+    static void Check(string what, bool good) { log.AppendLine((good ? "PASS " : "FAIL ") + what); Console.WriteLine((good ? "PASS " : "FAIL ") + what); if (!good) ok = false; }
+    static bool Made(string f, long least) { return f != null && ((File.Exists(f) && new FileInfo(f).Length >= least) || (Directory.Exists(f) && Directory.GetFileSystemEntries(f).Length > 0)); }
+    static void Try(string what, Func<string> job, long least)
+    {
+        try { string f = job(); Check(what + " -> " + Path.GetFileName(f) + (File.Exists(f) ? " (" + new FileInfo(f).Length / 1024 + " KB)" : ""), Made(f, least)); }
+        catch (Exception x) { Check(what + ": " + x.GetType().Name + " " + x.Message, false); }
+    }
+    static Target Pick(List<ShelfItem> items, string label)
+    {
+        Target t = Converter.For(items).Find(delegate(Target x) { return x.Label == label; });
+        if (t == null) throw new MissingMemberException("no '" + label + "' slice; slices: " + string.Join(", ", Converter.For(items).ConvertAll<string>(delegate(Target x) { return x.Label; }).ToArray()));
+        return t;
+    }
+    static void Slice(string what, ShelfItem i, string label, long least) { Try(what, delegate { return Pick(new List<ShelfItem> { i }, label).Each(i); }, least); }
+
     public static int Run(string dir)
     {
-        StringBuilder log = new StringBuilder();
-        bool ok = true;
-        Action<string, bool> check = delegate(string what, bool good) { log.AppendLine((good ? "PASS " : "FAIL ") + what); if (!good) ok = false; };
+        log = new StringBuilder(); ok = true;
+        Tools.Ask = delegate(string a, string b) { Console.WriteLine("asked: " + a); return true; };
+        Tools.Status = delegate(string s) { };
         try
         {
             Directory.CreateDirectory(dir);
@@ -2861,22 +3769,82 @@ static class SelfTest
                 p.Save(b, ImageFormat.Jpeg);
             }
             ShelfItem ia = new ShelfItem { Path = a }, ib = new ShelfItem { Path = b };
-            string pdf = Converter.ToPdf(ia);
-            check("picture to PDF", File.Exists(pdf) && Encoding.ASCII.GetString(File.ReadAllBytes(pdf), 0, 5) == "%PDF-");
-            string both = Converter.OnePdf(new List<ShelfItem> { ia, ib });
-            check("two pictures in one PDF", File.Exists(both) && new FileInfo(both).Length > new FileInfo(pdf).Length);
-            string jpg = Converter.ToJpg(ia);
-            check("PNG to JPG", File.Exists(jpg) && new FileInfo(jpg).Length > 1000);
-            string png = Converter.ToPng(ib);
-            check("JPG to PNG", File.Exists(png) && new FileInfo(png).Length > 1000);
-            string small = Converter.Smaller(ib);
-            using (Image i = Image.FromFile(small)) check("smaller picture (" + i.Width + "x" + i.Height + ")", i.Width == 1600 && i.Height == 800);
-            string zip = Converter.Zip(new List<ShelfItem> { ia, ib });
-            using (ZipArchive z = ZipFile.OpenRead(zip)) check("zip with 2 files", z.Entries.Count == 2);
-            using (Bitmap t = Thumbs.Make(a, 128)) check("thumbnail", t != null && t.Width > 0);
+            log.AppendLine("Picture slices: " + string.Join(", ", Converter.For(new List<ShelfItem> { ia }).ConvertAll<string>(delegate(Target x) { return x.Label; }).ToArray()));
+
+            // pictures
+            Slice("picture to PDF", ia, "PDF", 1000);
+            Try("two pictures in one PDF", delegate { return Pick(new List<ShelfItem> { ia, ib }, "One PDF").All(new List<ShelfItem> { ia, ib }); }, 1000);
+            Slice("PNG to JPG", ia, "JPG", 1000);
+            Slice("JPG to PNG", ib, "PNG", 1000);
+            Try("smaller picture", delegate { string f = Converter.Smaller(ib); using (Image i = Image.FromFile(f)) if (i.Width != 1600 || i.Height != 800) throw new Exception(i.Width + "x" + i.Height); return f; }, 1000);
+            Try("turned picture", delegate { string f = Converter.Rotate(ib); using (Image i = Image.FromFile(f)) if (i.Width != 1200) throw new Exception(i.Width + "x" + i.Height); return f; }, 1000);
+            Try("square picture", delegate { string f = Converter.Square(ib); using (Image i = Image.FromFile(f)) if (i.Width != i.Height) throw new Exception(i.Width + "x" + i.Height); return f; }, 1000);
+            Slice("icon", ia, "Icon", 1000);
+            Slice("GIF", ia, "GIF", 500);
+            Slice("BMP", ia, "BMP", 1000);
+            Slice("TIFF", ia, "TIFF", 1000);
+            Slice("WebP (downloads FFmpeg)", ia, "WebP", 500);
+            Slice("AVIF", ia, "AVIF", 200);
+            string webp = Directory.GetFiles(dir, "*.webp")[0];
+            Slice("WebP back to JPG", new ShelfItem { Path = webp }, "JPG", 1000);
+            string avif = Directory.GetFiles(dir, "*.avif")[0];
+            Slice("AVIF back to PNG", new ShelfItem { Path = avif }, "PNG", 1000);
+
+            // PDF
+            string twoPages = Directory.GetFiles(dir, "*and 1 more.pdf")[0];
+            Try("PDF pages to pictures", delegate { string f = Pick(new List<ShelfItem> { new ShelfItem { Path = twoPages } }, "Pictures").Each(new ShelfItem { Path = twoPages }); if (Directory.GetFiles(f).Length != 2) throw new Exception("pages: " + Directory.GetFiles(f).Length); return f; }, 1);
+            string onePage = Path.Combine(dir, "Test picture.pdf");
+            Slice("one-page PDF to PNG", new ShelfItem { Path = onePage }, "PNG", 1000);
+
+            // video and sound, from a test clip FFmpeg makes itself
+            string clip = Path.Combine(dir, "Test clip.mov");
+            global::Run.Exe(Tools.Path("ffmpeg"), "-hide_banner -loglevel error -y -f lavfi -i testsrc=duration=3:size=1920x1080:rate=25 -f lavfi -i sine=frequency=440:duration=3 -c:v mpeg4 -q:v 5 -c:a aac -shortest " + global::Run.Q(clip), null);
+            ShelfItem iv = new ShelfItem { Path = clip };
+            log.AppendLine("Video slices: " + string.Join(", ", Converter.For(new List<ShelfItem> { iv }).ConvertAll<string>(delegate(Target x) { return x.Label; }).ToArray()));
+            Slice("video to MP4", iv, "MP4", 10000);
+            Slice("smaller video", iv, "Smaller", 10000);
+            Slice("video to GIF", iv, "GIF", 10000);
+            Slice("video sound to MP3", iv, "MP3", 5000);
+            Slice("video sound to M4A", iv, "M4A", 5000);
+            Slice("video sound to WAV", iv, "WAV", 5000);
+            Slice("still from video", iv, "Still", 5000);
+            ShelfItem im = new ShelfItem { Path = Directory.GetFiles(dir, "Test clip.mp3")[0] };
+            Slice("MP3 to WAV", im, "WAV", 5000);
+            Slice("MP3 to FLAC", im, "FLAC", 5000);
+            Slice("MP3 to OGG", im, "OGG", 2000);
+            Slice("MP3 to Opus", im, "Opus", 2000);
+            Slice("MP3 to M4A", im, "M4A", 2000);
+            ShelfItem gif = new ShelfItem { Path = Directory.GetFiles(dir, "Test clip.gif")[0] };
+            Slice("GIF to MP4", gif, "MP4", 2000);
+
+            // archives
+            List<ShelfItem> two = new List<ShelfItem> { ia, ib };
+            Try("zip two files", delegate { return Pick(two, "ZIP").All(two); }, 1000);
+            Try("7z two files (downloads 7-Zip)", delegate { return Pick(two, "7Z").All(two); }, 1000);
+            ShelfItem z7 = new ShelfItem { Path = Directory.GetFiles(dir, "*.7z")[0] };
+            Try("unzip a 7z", delegate { string f = Pick(new List<ShelfItem> { z7 }, "Unzip").Each(z7); if (Directory.GetFiles(f).Length != 2) throw new Exception("files: " + Directory.GetFiles(f).Length); return f; }, 1);
+            Slice("7z to zip", z7, "ZIP", 1000);
+            ShelfItem zz = new ShelfItem { Path = Directory.GetFiles(dir, "Shelf files.zip")[0] };
+            Slice("zip to 7z", zz, "7Z", 1000);
+            Try("zip a folder", delegate { ShelfItem f = new ShelfItem { Path = Directory.GetDirectories(dir)[0] }; return Pick(new List<ShelfItem> { f }, "ZIP").All(new List<ShelfItem> { f }); }, 100);
+
+            // e-books, web pages, Markdown and text
+            string md = Path.Combine(dir, "Notes.md");
+            File.WriteAllText(md, "# Team notes\r\n\r\nSaturday is the **busiest** day.\r\n\r\n- Donors\r\n- Footfall\r\n");
+            ShelfItem imd = new ShelfItem { Path = md };
+            Slice("Markdown to e-book (downloads Pandoc)", imd, "E-book", 1000);
+            Slice("Markdown to Word", imd, "Word", 1000);
+            Slice("Markdown to web page", imd, "Web page", 200);
+            Slice("Markdown to text", imd, "Text", 10);
+            ShelfItem ep = new ShelfItem { Path = Path.Combine(dir, "Notes.epub") };
+            Slice("e-book to Markdown", ep, "Markdown", 10);
+            ShelfItem dx = new ShelfItem { Path = Path.Combine(dir, "Notes.docx") };
+            Slice("Word file to e-book", dx, "E-book", 1000);
+
+            using (Bitmap t = Thumbs.Make(a, 128)) Check("thumbnail", t != null && t.Width > 0);
             log.AppendLine("Word: " + Converter.HasWord + ", Excel: " + Converter.HasExcel + ", PowerPoint: " + Converter.HasPowerPoint);
         }
-        catch (Exception x) { check("no errors: " + x, false); }
+        catch (Exception x) { Check("no errors: " + x, false); }
         File.WriteAllText(Path.Combine(dir, "report.txt"), log.ToString());
         return ok ? 0 : 1;
     }
