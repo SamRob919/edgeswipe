@@ -2666,6 +2666,10 @@ class App : NativeWindow
             return;
         }
         if (arg == "/selftest") { Environment.Exit(SelfTest.Run(args.Length > 1 ? args[1] : ".")); return; }
+        // If something goes wrong, say what in a file rather than vanishing.
+        Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
+        Application.ThreadException += delegate(object s, ThreadExceptionEventArgs e) { Crash(e.Exception); };
+        AppDomain.CurrentDomain.UnhandledException += delegate(object s, UnhandledExceptionEventArgs e) { Crash(e.ExceptionObject as Exception); };
         Native.SetProcessDPIAware();
         Application.EnableVisualStyles();
         Application.SetCompatibleTextRenderingDefault(false);
@@ -2696,6 +2700,17 @@ class App : NativeWindow
             Application.Run();
             GC.KeepAlive(app);
         }
+    }
+    static int crashes;
+    static void Crash(Exception x)
+    {
+        try
+        {
+            Directory.CreateDirectory(Shelf.Dir);
+            File.AppendAllText(Path.Combine(Shelf.Dir, "problems.txt"), DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + " version " + About.Version + "\r\n" + x + "\r\n\r\n");
+        }
+        catch (Exception) { }
+        if (++crashes > 20) Environment.Exit(1);
     }
     // "Send to > TQ Shelf" starts a second copy, which passes the files over and closes.
     static void Hand(string[] args)

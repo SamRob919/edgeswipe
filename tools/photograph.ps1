@@ -49,4 +49,5 @@ New-Item -ItemType Directory "$demo\Team photos" -Force | Out-Null
 $files = Get-ChildItem $demo | Select-Object -First 7 | ForEach-Object { '"' + $_.FullName + '"' }
 Start-Process release\TQShelf.exe -ArgumentList (@('/add') + $files) -Wait
 Photo 'TQ Shelf - shelf'
-Stop-Process -Id $p.Id -Force
+Get-Content "$env:LOCALAPPDATA\TQShelf\problems.txt" -ErrorAction SilentlyContinue
+Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
