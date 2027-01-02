@@ -48,6 +48,14 @@ New-Item -ItemType Directory "$demo\Team photos" -Force | Out-Null
 [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point 700, 400
 $files = Get-ChildItem $demo | Select-Object -First 7 | ForEach-Object { '"' + $_.FullName + '"' }
 Start-Process release\TQShelf.exe -ArgumentList (@('/add') + $files) -Wait
+Start-Sleep 3
+"--- after /add"
+Get-Process TQShelf -ErrorAction SilentlyContinue | Format-Table Id, MainWindowTitle, StartTime
+"incoming exists: " + (Test-Path "$env:LOCALAPPDATA\TQShelf\incoming.txt")
+Get-Content "$env:LOCALAPPDATA\TQShelf\shelf.txt" -ErrorAction SilentlyContinue
+$all = $auto::RootElement.FindAll('Children', [System.Windows.Automation.Condition]::TrueCondition)
+foreach ($x in $all) { "window: " + $x.Current.Name + " | " + $x.Current.BoundingRectangle }
+Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2 } -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List TimeCreated, ProviderName, Message
 Photo 'TQ Shelf - shelf'
 Get-Content "$env:LOCALAPPDATA\TQShelf\problems.txt" -ErrorAction SilentlyContinue
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
