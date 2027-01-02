@@ -1,9 +1,8 @@
-# Opens each app, visits its pages and saves a picture of each. Fails if an app doesn't start.
+# Opens TQ Shelf, visits its pages, puts some things on the shelf and saves a picture of each.
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing, UIAutomationClient, UIAutomationTypes
 New-Item -ItemType Directory photos -Force | Out-Null
 $auto = [System.Windows.Automation.AutomationElement]
-
 function Photo($name) {
     Start-Sleep -Milliseconds 1800
     $b = [System.Windows.Forms.Screen]::PrimaryScreen.Bounds
@@ -29,7 +28,6 @@ function Press($window, $name) {
     $e = $window.FindFirst('Descendants', $c)
     if (-not $e) { Write-Warning "$name not found"; return }
     $p = $null
-    if ($e.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern, [ref]$p)) { $p.Select(); return }
     if ($e.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$p)) { $p.Invoke(); return }
     $r = $e.Current.BoundingRectangle
     [System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point ([int]($r.X + $r.Width / 2)), ([int]($r.Y + $r.Height / 2))
@@ -37,7 +35,19 @@ function Press($window, $name) {
     $m::mouse_event(2, 0, 0, 0, [UIntPtr]::Zero); $m::mouse_event(4, 0, 0, 0, [UIntPtr]::Zero)
 }
 
-$p = Start-Process release\EdgeSwipe.exe -PassThru
-$w = Window 'EdgeSwipe'
-foreach ($page in 'Home', 'Gestures', 'Apps', 'Settings', 'About') { Press $w $page; Photo "EdgeSwipe - $page" }
+$p = Start-Process release\TQShelf.exe -PassThru
+$w = Window 'TQ Shelf'
+foreach ($page in 'Home', 'Converting', 'Settings', 'About') { Press $w $page; Photo "TQ Shelf - $page" }
+
+# Some things to put on the shelf: the test pictures, a text file and a folder.
+$demo = "$pwd\demo"
+Copy-Item selftest\*.png, selftest\*.jpg, selftest\*.pdf $demo -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $demo -Force | Out-Null
+Copy-Item selftest\* $demo -Include *.png, *.jpg, *.pdf, *.zip
+"Meeting notes for Monday" | Set-Content "$demo\Notes.txt"
+New-Item -ItemType Directory "$demo\Team photos" -Force | Out-Null
+[System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point 700, 400
+$files = Get-ChildItem $demo | Select-Object -First 7 | ForEach-Object { '"' + $_.FullName + '"' }
+Start-Process release\TQShelf.exe -ArgumentList (@('/add') + $files) -Wait
+Photo 'TQ Shelf - shelf'
 Stop-Process -Id $p.Id -Force
