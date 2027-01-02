@@ -3010,7 +3010,7 @@ class WheelForm : Form
                         p.AddArc(c.X - ri, c.Y - ri, 2 * ri, 2 * ri, a0 + sweep, -sweep);
                         p.CloseFigure();
                         bool on = i == hover;
-                        using (SolidBrush f = new SolidBrush(on ? Ui.Solid : Color.FromArgb(240, Ui.Card))) g.FillPath(f, p);
+                        using (SolidBrush f = new SolidBrush(on ? Ui.Solid : Color.FromArgb(252, Ui.Card))) g.FillPath(f, p);
                         using (Pen e = new Pen(on ? Ui.Solid : Ui.Border, Ui.Scale)) g.DrawPath(e, p);
                     }
                     double mid = (a0 + sweep / 2) * Math.PI / 180;
@@ -3023,12 +3023,13 @@ class WheelForm : Form
                 }
                 // the middle
                 float rh = Ui.S(Hole);
-                using (SolidBrush m = new SolidBrush(Color.FromArgb(245, hover == -2 ? Ui.Hover : Ui.Back))) g.FillEllipse(m, c.X - rh, c.Y - rh, 2 * rh, 2 * rh);
+                using (SolidBrush m = new SolidBrush(Color.FromArgb(252, hover == -2 ? Ui.Hover : Ui.Back))) g.FillEllipse(m, c.X - rh, c.Y - rh, 2 * rh, 2 * rh);
                 using (Pen e = new Pen(Ui.Border, Ui.Scale)) g.DrawEllipse(e, c.X - rh, c.Y - rh, 2 * rh, 2 * rh);
                 string top, bottom;
                 if (n == 0 && dropMode) { top = "Bring it here"; bottom = "to convert"; }
                 else if (n == 0) { top = "Nothing"; bottom = "to convert"; }
-                else if (hover == -2) { top = "Cancel"; bottom = ""; }
+                else if (hover == -2 && !dropMode) { top = "Pick a format"; bottom = "or click to cancel"; }
+                else if (hover == -2) { top = "Drop on"; bottom = "a format"; }
                 else if (hover >= 0 && s[hover] != null) { top = s[hover].Label; bottom = items.Count == 1 ? "1 file" : items.Count + " files"; }
                 else { top = dropMode ? "Drop on" : "Pick a"; bottom = dropMode ? "a format" : "format"; }
                 Say(g, top, title, Ui.Text, new RectangleF(c.X - rh + Ui.S(4), c.Y - Ui.S(21), 2 * rh - Ui.S(8), Ui.S(21)));
