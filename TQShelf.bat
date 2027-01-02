@@ -3167,6 +3167,7 @@ static class Installer
     const string Entry = @"Software\Microsoft\Windows\CurrentVersion\Uninstall\TQShelf";
     static string Shortcut { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Programs), "TQ Shelf.lnk"); } }
     static string SendTo { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SendTo), "TQ Shelf.lnk"); } }
+    static string SendConvert { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.SendTo), "Convert with TQ Shelf.lnk"); } }
 
     static void Link(string file, string args, string about)
     {
@@ -3188,6 +3189,7 @@ static class Installer
         string exe = Application.ExecutablePath;
         Link(Shortcut, "", "Shake the cursor to open a shelf for files");
         Link(SendTo, "/add", "Put these on the TQ Shelf");
+        Link(SendConvert, "/convert", "Convert these with TQ Shelf");
         using (RegistryKey k = Registry.CurrentUser.CreateSubKey(Entry))
         {
             k.SetValue("DisplayName", "TQ Shelf");
@@ -3210,6 +3212,7 @@ static class Installer
         Settings.Forget();
         try { File.Delete(Shortcut); } catch (Exception) { }
         try { File.Delete(SendTo); } catch (Exception) { }
+        try { File.Delete(SendConvert); } catch (Exception) { }
         Registry.CurrentUser.DeleteSubKeyTree(Entry, false);
         Ask.Show(null, "TQ Shelf has been removed", "You can install it again at any time.", "Done", null);
         ProcessStartInfo p = new ProcessStartInfo("cmd.exe", "/c ping -n 3 127.0.0.1 >nul & cd /d \"%LOCALAPPDATA%\" & rmdir /s /q TQShelf");
@@ -3288,7 +3291,7 @@ class SettingsForm : Form
                 new InfoRow(Icons.Open, "Drag them out", "Into a folder, email or chat"),
                 new InfoRow(Icons.Swap, "Ctrl + drag any file", "Opens the format wheel"),
                 new InfoRow(Icons.Tabs, "Right-click an item", "Convert, copy or remove"),
-                new InfoRow(Icons.Folder, "Right-click a file in Explorer", "Send to > TQ Shelf")),
+                new InfoRow(Icons.Folder, "Right-click a file in Explorer", "Send to > TQ Shelf, or Convert")),
             Titled("Opening the shelf", shake, strength, dragOnly, hotkey, open),
             Titled("Converting", wheel)));
         ActionRow tools = new ActionRow(Icons.Remove, "Remove downloaded helpers");
@@ -3566,9 +3569,9 @@ class App : NativeWindow
         using (EventWaitHandle quit = new EventWaitHandle(false, EventResetMode.AutoReset, "TQShelf_Quit"))
         using (EventWaitHandle add = new EventWaitHandle(false, EventResetMode.AutoReset, "TQShelf_Add"))
         {
-            if (arg == "/add")
+            if (arg == "/add" || arg == "/convert")
             {
-                Hand(args);
+                Hand(args, arg == "/convert");
                 if (!first) { add.Set(); return; }
             }
             if (!first) { if (arg == "/shelf") add.Set(); else show.Set(); return; }   // already running
@@ -3580,7 +3583,7 @@ class App : NativeWindow
             ThreadPool.RegisterWaitForSingleObject(show, delegate { app.Post(app.ShowWindow); }, null, -1, false);
             ThreadPool.RegisterWaitForSingleObject(quit, delegate { app.Post(app.Exit); }, null, -1, false);
             ThreadPool.RegisterWaitForSingleObject(add, delegate { app.Post(app.TakeIncoming); }, null, -1, false);
-            if (arg == "/add" || arg == "/shelf") app.Post(app.TakeIncoming);
+            if (arg == "/add" || arg == "/convert" || arg == "/shelf") app.Post(app.TakeIncoming);
             else if (arg != "/tray") app.ShowWindow();
             Application.Run();
             GC.KeepAlive(app);
@@ -3598,7 +3601,7 @@ class App : NativeWindow
         if (++crashes > 20) Environment.Exit(1);
     }
     // "Send to > TQ Shelf" starts a second copy, which passes the files over and closes.
-    static void Hand(string[] args)
+    static void Hand(string[] args, bool convert)
     {
         try
         {
@@ -3609,7 +3612,7 @@ class App : NativeWindow
                 try
                 {
                     List<string> files = new List<string>();
-                    for (int i = 1; i < args.Length; i++) files.Add(args[i]);
+                    for (int i = 1; i < args.Length; i++) files.Add((convert ? "C|" : "A|") + args[i]);
                     File.AppendAllText(Incoming, string.Join("\r\n", files.ToArray()) + "\r\n");
                 }
                 finally { m.ReleaseMutex(); }
@@ -3619,6 +3622,8 @@ class App : NativeWindow
     }
     void TakeIncoming()
     {
+        List<ShelfItem> convert = new List<ShelfItem>();
+        bool added = false;
         try
         {
             using (Mutex m = new Mutex(false, "TQShelf_Incoming"))
@@ -3628,7 +3633,13 @@ class App : NativeWindow
                 {
                     if (File.Exists(Incoming))
                     {
-                        foreach (string f in File.ReadAllLines(Incoming)) if (f.Trim() != "") Shelf.AddFile(f.Trim(), false);
+                        foreach (string line in File.ReadAllLines(Incoming))
+                        {
+                            string f = line.Trim();
+                            if (f.Length < 3) continue;
+                            if (f.StartsWith("C|")) convert.Add(new ShelfItem { Path = f.Substring(2) });
+                            else added = Shelf.AddFile(f.Substring(2), false) != null || added;
+                        }
                         File.Delete(Incoming);
                     }
                 }
@@ -3636,7 +3647,9 @@ class App : NativeWindow
             }
         }
         catch (Exception) { }
-        shelf.ShowAt(Cursor.Position, false);
+        convert.RemoveAll(delegate(ShelfItem i) { return !i.Exists; });
+        if (convert.Count > 0) wheel.OpenFor(convert, Cursor.Position);
+        if (added || convert.Count == 0) shelf.ShowAt(Cursor.Position, false);
     }
 
     App()

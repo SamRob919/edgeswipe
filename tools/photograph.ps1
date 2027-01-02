@@ -57,5 +57,17 @@ $all = $auto::RootElement.FindAll('Children', [System.Windows.Automation.Conditi
 foreach ($x in $all) { "window: " + $x.Current.Name + " | " + $x.Current.BoundingRectangle }
 Get-WinEvent -FilterHashtable @{ LogName = 'Application'; Level = 2 } -MaxEvents 3 -ErrorAction SilentlyContinue | Format-List TimeCreated, ProviderName, Message
 Photo 'TQ Shelf - shelf'
+# The wheel, as "Send to > Convert with TQ Shelf" opens it, for a picture and for a video.
+[System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point 512, 384
+Start-Process release\TQShelf.exe -ArgumentList '/convert', ('"' + (Resolve-Path 'selftest\Wide picture.jpg') + '"') -Wait
+Photo 'TQ Shelf - wheel for a picture'
+$m = Add-Type -PassThru -Name Mouse2 -Namespace Win -MemberDefinition '[DllImport("user32.dll")] public static extern void mouse_event(uint f, int x, int y, uint d, System.UIntPtr e);'
+[System.Windows.Forms.Cursor]::Position = New-Object System.Drawing.Point 512, 280
+$m::mouse_event(1, 1, 0, 0, [UIntPtr]::Zero)
+Photo 'TQ Shelf - wheel hover'
+[System.Windows.Forms.SendKeys]::SendWait('{ESC}')
+Start-Sleep 1
+Start-Process release\TQShelf.exe -ArgumentList '/convert', ('"' + (Resolve-Path 'selftest\Test clip.mov') + '"') -Wait
+Photo 'TQ Shelf - wheel for a video'
 Get-Content "$env:LOCALAPPDATA\TQShelf\problems.txt" -ErrorAction SilentlyContinue
 Stop-Process -Id $p.Id -Force -ErrorAction SilentlyContinue
